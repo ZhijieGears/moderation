@@ -1,0 +1,54 @@
+[package]
+name = "moderation"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "Apache-2.0"
+description = "Says whether texts and pictures of the public may be shown, must be looked at by a person, or must not be shown"
+repository = "https://github.com/ZhijieGears/moderation"
+publish = false
+
+[features]
+# Fingerprints of pictures, smaller ones for the services, stills of moving ones.
+pictures = ["dep:image"]
+# Alibaba Cloud: texts and pictures.
+aliyun = ["online", "dep:aws-lc-rs"]
+# Tencent Cloud: texts and pictures.
+tencent = ["online", "dep:aws-lc-rs", "dep:base64"]
+# Azure AI Content Safety: texts and pictures.
+azure = ["online", "dep:base64"]
+# Google Cloud Natural Language and Vision: texts and pictures.
+google = ["online", "dep:base64"]
+# Amazon Rekognition: pictures.
+rekognition = ["online", "dep:aws-lc-rs", "dep:base64"]
+# What the services share.
+online = ["dep:http", "dep:jiff", "dep:serde_json"]
+
+[dependencies]
+aws-lc-rs = { version = "1.20", optional = true }
+base64 = { version = "0.23", optional = true }
+daachorse = "5.1"
+http = { version = "1.6", optional = true }
+image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"], optional = true }
+jiff = { version = "1.1.1", default-features = false, features = ["std"], optional = true }
+serde_json = { version = "1.0.157", optional = true }
+unicode-normalization = "0.1.26"
+
+[[test]]
+name = "all"
+path = "tests/all/main.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+expect_used = "warn"
+panic = "warn"
+unwrap_used = "warn"
+indexing_slicing = "warn"
+allow_attributes_without_reason = "warn"
+
+[profile.release]
+debug = "line-tables-only"

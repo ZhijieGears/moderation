@@ -6,7 +6,7 @@ fn words(list: &[&str]) -> Words {
 
 fn harmless(list: &[&str], harmless: &[&str]) -> Words {
     let list = list.iter().map(|w| Word::new(*w, Kind::Abuse, Act::Block));
-    Words::new(list, harmless).unwrap()
+    Words::with_harmless(list, harmless).unwrap()
 }
 
 /// What is found, as it stands in the text; `~` before what was hidden.
@@ -78,6 +78,106 @@ fn hidden_words() {
     assert_eq!(found(&words, "加 微 信"), ["~加 微 信", "~微 信"]);
 }
 
+/// `*` and the like between letters always hide, however long the parts are.
+#[test]
+fn a_sign_between_letters() {
+    let words = words(&["rascal", "плохой", "قبيح", "asset", "1488"]);
+    for sign in ["*", "_", "|", "#", "~", "+", "=", "•", "🌸", "**", "*-*"] {
+        for (word, letters) in [("rascal", 6), ("плохой", 6), ("قبيح", 4), ("asset", 5)] {
+            for n in 1..letters {
+                let cut = word.char_indices().nth(n).unwrap().0;
+                let text = format!("{}{sign}{}", &word[..cut], &word[cut..]);
+                assert_eq!(found(&words, &text), [format!("~{text}")]);
+            }
+        }
+    }
+    for text in ["ra*sca*l", "ra*s*cal", "r_a|sc#al", "ra*sca l", "ra*5cal"] {
+        assert_eq!(found(&words, text), [format!("~{text}")]);
+    }
+    assert_eq!(found(&words, "you*ra*scal!"), ["~ra*scal"]);
+    // Honest people write these: words of their own, sums, a longer word.
+    for text in [
+        "ras cal", "ras-cal", "ras.cal", "ras/cal", "ras'cal", "ras,cal", "ras* cal", "ras(cal)",
+        "14*88", "ras*cals", "as*sets",
+    ] {
+        assert_eq!(found(&words, text), [""; 0], "{text}");
+    }
+    let part = Word {
+        whole: false,
+        ..Word::new("casino", Kind::Gambling, Act::Review)
+    };
+    let part = Words::new([part]).unwrap();
+    assert_eq!(part.find("die cas*inos").unwrap().len(), 1);
+}
+
+/// Signs in a word of the list count.
+#[test]
+fn words_with_signs() {
+    let one = |word: &str, text: &str| found(&words(&[word]), text);
+    for (word, text, there) in [
+        ("f***", "what the F***!", "F***"),
+        ("c++", "I like C++, too", "C++"),
+        ("18+", "only 18+", "18+"),
+        ("100%", "１００％ sure", "１００％"),
+        ("hot 🍆", "Hot  🍆 here", "Hot  🍆"),
+        ("🍆", "an 🍆!", "🍆"),
+        ("❤\u{fe0f}", "I ❤ you", "❤"),
+        ("$$$", "easy $$$", "$$$"),
+        ("@evil", "see @Evil", "@Evil"),
+        ("dr. evil", "Dr.\nEvil", "Dr.\nEvil"),
+        ("快,来", "你快，来", "快，来"),
+        ("oh, hell", "Oh, hell", "Oh, hell"),
+        ("don't", "I don't", "don't"),
+        ("x-ray", "an x-ray", "x-ray"),
+        ("с**а", "эта с**а!", "с**а"),
+        ("!?", "what!?", "!?"),
+    ] {
+        assert_eq!(one(word, text), [there], "{word}");
+    }
+    for (word, text) in [
+        ("f***", "plan f"),
+        ("f***", "wtf***"),
+        ("c++", "vitamin c"),
+        ("c++", "abc++"),
+        ("18+", "18 people"),
+        ("18+", "118+"),
+        ("100%", "100"),
+        ("hot 🍆", "hot"),
+        ("@evil", "evil"),
+        ("a & b", "ab"),
+        ("快,来", "快来"),
+    ] {
+        assert_eq!(one(word, text), [""; 0], "{word}");
+    }
+    // The letters alone, if the signs stand between them and enough remain.
+    for (word, text) in [
+        ("x-ray", "xray"),
+        ("x-ray", "x ray"),
+        ("dr. evil", "dr evil"),
+        ("dr. evil", "d.r.e.v.i.l"),
+        ("don't", "dont"),
+    ] {
+        assert_eq!(one(word, text), [format!("~{text}")], "{word}");
+    }
+    let open = Word {
+        hidden: None,
+        ..Word::new("x-ray", Kind::Other, Act::Block)
+    };
+    let open = Words::new([open]).unwrap();
+    assert_eq!(open.find("xray, x-ray").unwrap().len(), 1);
+    let fine = |bad: &str, fine: &str, text: &str| found(&harmless(&[bad], &[fine]), text);
+    for (bad, good) in [
+        ("ass", "Ass. Prof."),
+        ("hell", "oh, hell"),
+        ("便宜", "很大。便宜"),
+        ("ass", "ass-kicker"),
+        ("evil", "@evil"),
+    ] {
+        assert_eq!(fine(bad, good, &format!("{good} x")), [""; 0], "{good}");
+        assert_eq!(fine(bad, good, bad), [bad]);
+    }
+}
+
 #[test]
 fn gap_between_scripts() {
     let words = words(&["加v信"]);
@@ -142,7 +242,7 @@ fn parts_and_exceptions() {
         hidden: None,
         ..Word::new("bad", Kind::Hate, Act::Review)
     };
-    let words = Words::new([word.clone()], ["badminton", "Bad Ischl"]).unwrap();
+    let words = Words::with_harmless([word.clone()], ["badminton", "Bad Ischl"]).unwrap();
     let places = |text: &str| -> Vec<_> {
         let hits = words.find(text).unwrap();
         hits.iter().map(|h| (h.at.start, h.at.end)).collect()
@@ -151,6 +251,11 @@ fn parts_and_exceptions() {
     assert_eq!(places("Badminton in Bad Ischl"), []);
     assert_eq!(places("b a d"), []);
     assert_eq!(places("Badminton is bad"), [(13, 16)]);
+    // The same letter once more before or after it.
+    assert_eq!(places("bbadd"), [(1, 4)]);
+    let chinese = self::words(&["坏词", "坏坏"]);
+    assert_eq!(found(&chinese, "真坏坏词词啊"), ["坏坏", "坏词"]);
+    assert_eq!(found(&chinese, "坏坏坏"), ["坏坏"]);
     let hits = words.find("bad").unwrap();
     assert_eq!(hits[0].word, &word);
     assert_eq!(hits[0].act, Act::Review);
@@ -162,7 +267,7 @@ fn the_same_word_twice() {
         Word::new("Bad", Kind::Hate, Act::Block),
         Word::new("bád", Kind::Abuse, Act::Review),
     ];
-    let words = Words::new(list, [""; 0]).unwrap();
+    let words = Words::new(list).unwrap();
     let hits = words.find("bad").unwrap();
     let kinds: Vec<Kind> = hits.iter().map(|h| h.word.kind).collect();
     assert_eq!(kinds, [Kind::Hate, Kind::Abuse]);
@@ -176,11 +281,24 @@ fn masked() {
     assert_eq!(mask("b a d"), "*****");
     assert_eq!(mask("nothing"), "nothing");
     assert_eq!(mask(""), "");
+    // What is found only when something beside it is gone.
+    assert_eq!(mask("bad ra坏词scal"), "*** ra**scal");
+    let two = self::words(&["ab", "rascal"]);
+    assert_eq!(two.mask("ra ab scal, ab", '_').unwrap(), "ra __ scal, __");
+    let inner = Word {
+        whole: false,
+        ..Word::new("ab", Kind::Abuse, Act::Block)
+    };
+    let two = Words::new([inner, Word::new("rascal", Kind::Abuse, Act::Block)]).unwrap();
+    assert_eq!(two.mask("raabscal", '*').unwrap(), "********");
+    // It comes to an end also where the sign itself is a bad word.
+    let stars = self::words(&["***", "bad"]);
+    assert_eq!(stars.mask("*** bad", '*').unwrap(), "*** ***");
 }
 
 #[test]
 fn nothing_to_find() {
-    let none = Words::new([], [""; 0]).unwrap();
+    let none = Words::new([]).unwrap();
     assert_eq!(none.find("text").unwrap(), []);
     let words = words(&["bad"]);
     for text in ["", " ", "...", "\u{200b}", "\u{301}"] {
@@ -190,29 +308,35 @@ fn nothing_to_find() {
 
 #[test]
 fn limits() {
-    let make =
-        |text: String| Words::new([Word::new(text, Kind::Other, Act::Review)], [""; 0]).err();
+    let make = |text: String| Words::new([Word::new(text, Kind::Other, Act::Review)]).err();
     assert_eq!(make("a".repeat(100)), None);
-    assert_eq!(make("a".repeat(101)), Some(Error::BadField("word")));
-    assert_eq!(make("a".repeat(10_000)), Some(Error::BadField("word")));
-    assert_eq!(make(String::new()), Some(Error::BadField("word")));
-    assert_eq!(make("!?".to_owned()), Some(Error::BadField("word")));
+    assert_eq!(make("a b ".repeat(50)), None);
+    for bad in [
+        "a".repeat(101),
+        "*".repeat(101),
+        "a".repeat(10_000),
+        " \n".to_owned(),
+    ] {
+        assert_eq!(make(bad), Some(Error::BadWord(0)));
+    }
+    let word = |text: &str| Word::new(text, Kind::Other, Act::Review);
+    let error = Words::new(["one", "two", ""].map(word)).unwrap_err();
+    assert_eq!((error, error.code()), (Error::BadWord(2), "bad_word"));
+    assert_eq!(error.to_string(), "bad_word: 2");
+    let error = Words::with_harmless([word("one")], ["two", "\u{200b}"]).unwrap_err();
     assert_eq!(
-        Words::new([], ["-"]).err(),
-        Some(Error::BadField("harmless"))
+        (error, error.code()),
+        (Error::BadHarmless(1), "bad_harmless")
     );
     let words = words(&["bad"]);
     let long = "a".repeat(1024 * 1024 + 1);
     assert_eq!(words.find(&long).unwrap_err(), Error::TooMuch("text"));
     assert_eq!(words.mask(&long, '*').unwrap_err(), Error::TooMuch("text"));
-    let nested = Words::new(
-        (1..40).map(|n| Word::new("ab ".repeat(n), Kind::Other, Act::Review)),
-        [""; 0],
-    );
+    let nested = Words::new((1..40).map(|n| Word::new("ab ".repeat(n), Kind::Other, Act::Review)));
     let error = nested.unwrap().find(&"ab ".repeat(100_000)).unwrap_err();
     assert_eq!(error, Error::TooMuch("hits"));
     let many = std::iter::repeat_with(|| Word::new("bad", Kind::Other, Act::Review));
-    let many = Words::new(many.take(1_000_001), [""; 0]);
+    let many = Words::new(many.take(1_000_001));
     assert_eq!(many.err(), Some(Error::TooMuch("words")));
 }
 

@@ -137,9 +137,16 @@ fn cut(text: &str, most: usize) -> Result<Vec<Piece<'_>>, Error> {
     if text.len() > MOST {
         return Err(Error::TooMuch("text"));
     }
-    let mut out = Vec::new();
+    let mut out: Vec<Piece<'_>> = Vec::new();
     let mut from = 0;
     while let Some(rest) = text.get(from..).filter(|r| !r.trim().is_empty()) {
+        // A long blank stretch says nothing, also not where the piece before has it in part.
+        let blank = rest.len() - rest.trim_start().len();
+        let count = rest.get(..blank).map_or(0, |b| b.chars().count());
+        if count >= OVERLAP.min(most / 5) {
+            from += blank;
+            continue;
+        }
         let Some((end, _)) = rest.char_indices().nth(most) else {
             out.push(Piece { text: rest, from });
             break;

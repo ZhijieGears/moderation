@@ -121,6 +121,14 @@ pub(crate) fn address(at: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// How many stills of a moving picture are judged.
+pub(crate) fn frames(count: u32) -> Result<(), Error> {
+    if !(1..=100).contains(&count) {
+        return Err(Error::BadKey("frames"));
+    }
+    Ok(())
+}
+
 pub(crate) fn now(how: &How) -> Result<(), Error> {
     if how.now.as_second() <= 0 {
         return Err(Error::BadField("now"));
@@ -217,7 +225,7 @@ pub(crate) fn advice(value: &Value, path: &str) -> Option<Act> {
     }
 }
 
-/// Where a word stands in the whole text, if the service says from which letter to which. The documents do not say how it counts signs beyond the basic plane, such as emoji: if it names the word, that decides.
+/// Where a word stands in the whole text, if the service says from which letter to which. It counts letters; should it count signs beyond the basic plane, such as emoji, as two, the word tells, if it names it.
 pub(crate) fn place(
     piece: &Piece<'_>,
     spot: &Value,

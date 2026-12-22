@@ -10,8 +10,8 @@ use crate::hex::{chain, hash, hex};
 use crate::kind::{Act, Kind};
 use crate::online::{Answer, Finding, How, Image, Piece, Provider};
 use crate::wire::{
-    JSON, address, advice, check, damaged, down, file, find, judged, key, list, now, percent,
-    place, plain, post, read, said, text, texts,
+    JSON, address, advice, check, damaged, down, file, find, frames, judged, key, list, now,
+    percent, place, plain, post, read, said, text, texts,
 };
 
 /// How many letters a text may have (以Unicode编码计量).
@@ -32,6 +32,8 @@ pub struct TencentKeys {
     pub text: String,
     /// The rules for pictures (`BizType`); empty for theirs.
     pub picture: String,
+    /// How many stills it looks at in a moving picture, every fifth from its beginning on: 1 to 100. Each may be paid for. With 1 it sees the first still only.
+    pub frames: u32,
 }
 
 impl Default for TencentKeys {
@@ -43,6 +45,7 @@ impl Default for TencentKeys {
             region: "ap-guangzhou".to_owned(),
             text: String::new(),
             picture: String::new(),
+            frames: 5,
         }
     }
 }
@@ -68,6 +71,7 @@ impl Tencent {
                 plain(rules, name)?;
             }
         }
+        frames(keys.frames)?;
         Ok(Self(keys.clone()))
     }
 
@@ -76,11 +80,10 @@ impl Tencent {
         service: &str,
         action: &str,
         rules: &str,
-        (name, value): (&str, String),
+        mut body: Map<String, Value>,
         how: &How,
     ) -> Result<Request<Vec<u8>>, Error> {
         now(how)?;
-        let mut body = Map::from_iter([(name.to_owned(), Value::from(value))]);
         if !rules.is_empty() {
             body.insert("BizType".to_owned(), rules.into());
         }
@@ -119,7 +122,7 @@ impl Provider for Tencent {
 
     fn ask_text(&self, piece: &Piece<'_>, how: &How) -> Result<Request<Vec<u8>>, Error> {
         check(piece, LETTERS)?;
-        let what = ("Content", STANDARD.encode(piece.text));
+        let what = Map::from_iter([("Content".to_owned(), STANDARD.encode(piece.text).into())]);
         self.ask("tms", "TextModeration", &self.0.text, what, how)
     }
 
@@ -132,11 +135,22 @@ impl Provider for Tencent {
                     (finding.at).extend(place(piece, spot, ["Start", "End"], &word));
                 }
             }
+            // What stands there may be one word in several places.
+            for hit in list(result, "HitSnippetInfos") {
+                let snippet = Some(text(hit, "Snippet"));
+                let snippet = snippet.filter(|s| !s.is_empty() && !finding.words.contains(s));
+                finding.words.extend(snippet);
+                for spot in list(hit, "Positions") {
+                    (finding.at).extend(place(piece, spot, ["Start", "End"], ""));
+                }
+            }
+            finding.at.sort_by_key(|at| (at.start, at.end));
+            finding.at.dedup();
         })
     }
 
     fn ask_picture(&self, picture: &Image<'_>, how: &How) -> Result<Request<Vec<u8>>, Error> {
-        let what = match picture {
+        let (name, value) = match picture {
             Image::File(bytes) => {
                 file(bytes, BYTES)?;
                 ("FileContent", STANDARD.encode(bytes))
@@ -146,6 +160,12 @@ impl Provider for Tencent {
                 ("FileUrl", (*at).to_owned())
             }
         };
+        let mut what = Map::from_iter([(name.to_owned(), value.into())]);
+        // One page says that this is what it does by itself, another that it sees the first still only.
+        if self.0.frames > 1 {
+            what.insert("Interval".to_owned(), 5.into());
+            what.insert("MaxFrames".to_owned(), self.0.frames.into());
+        }
         self.ask("ims", "ImageModeration", &self.0.picture, what, how)
     }
 
@@ -179,6 +199,14 @@ fn findings(
         return damaged();
     };
     let mut found: Vec<Finding> = Vec::new();
+    let result = |result: &Value| {
+        let label = find(result, "Label").is_some_and(Value::is_string);
+        label && advice(result, "Suggestion").is_some()
+    };
+    let whole = lists.iter().all(|name| match value.get(*name) {
+        None | Some(Value::Null) => true,
+        Some(list) => list.as_array().is_some_and(|all| all.iter().all(result)),
+    });
     for result in lists.iter().flat_map(|name| list(value, name)) {
         if let Some(mut finding) = finding(result) {
             more(&mut finding, result);
@@ -192,7 +220,7 @@ fn findings(
         worst.advice = Some(overall);
         found.push(worst);
     }
-    judged(found, true)
+    judged(found, whole)
 }
 
 fn finding(result: &Value) -> Option<Finding> {

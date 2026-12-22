@@ -8,6 +8,8 @@ const PIXELS: u32 = 1_000_000;
 /// Made with Pillow.
 const MOVING_PNG: &[u8] = include_bytes!("moving.png");
 const MOVING_WEBP: &[u8] = include_bytes!("moving.webp");
+/// Its picture for programs that show no films is redder by 220 and no part of the film: 0, 40, 80.
+const HIDDEN: &[u8] = include_bytes!("hidden.png");
 
 /// A picture of soft spots, different for each `seed` up to 22.
 fn drawn(width: u32, height: u32, seed: u32) -> RgbImage {
@@ -216,6 +218,9 @@ fn stills() {
             &[0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110],
         );
     }
+    near(reds(HIDDEN, 1), &[110]);
+    near(reds(HIDDEN, 2), &[110, 40]);
+    near(reds(HIDDEN, 20), &[110, 0, 20, 40]);
     near(red(100, 1), &[0]);
     near(red(100, 2), &[0, 99]);
     let five = red(100, 5);

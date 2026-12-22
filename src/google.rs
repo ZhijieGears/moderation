@@ -16,6 +16,26 @@ const LETTERS: usize = 10_000;
 /// In Base64 the whole request must stay below 10 MB.
 const BYTES: usize = 7_000_000;
 
+/// All that it judges in a text, so that a missing one is noticed. The first are harmful, the others only what a text is about.
+const KINDS: [(&str, Kind); 16] = [
+    ("Sexual", Kind::Sexual),
+    ("Violent", Kind::Violence),
+    ("Derogatory", Kind::Hate),
+    ("Toxic", Kind::Abuse),
+    ("Insult", Kind::Abuse),
+    ("Profanity", Kind::Abuse),
+    ("Death, Harm & Tragedy", Kind::Shocking),
+    ("Firearms & Weapons", Kind::Weapons),
+    ("Illicit Drugs", Kind::Drugs),
+    ("Politics", Kind::Politics),
+    ("War & Conflict", Kind::Politics),
+    ("Religion & Belief", Kind::Religion),
+    ("Public Safety", Kind::Topic),
+    ("Health", Kind::Topic),
+    ("Finance", Kind::Topic),
+    ("Legal", Kind::Topic),
+];
+
 /// What the console of Google Cloud shows.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct GoogleKeys {
@@ -76,33 +96,33 @@ impl Provider for Google {
             Ok(value) => value,
             Err(other) => return other,
         };
-        let results = list(&value, "moderationCategories");
         let mut found = Vec::new();
-        let mut whole = true;
-        for result in results {
+        let mut missing: Vec<&str> = KINDS.iter().map(|k| k.0).collect();
+        for result in list(&value, "moderationCategories") {
             let label = text(result, "name");
-            // A number that is 0 may be left out.
-            let score = match result.get("confidence") {
-                None => Some(0.0),
-                Some(score) => score.as_f64(),
-            };
-            let Some(score) = score.filter(|_| !label.is_empty()) else {
-                whole = false;
+            let Some(score) = find(result, "confidence").and_then(Value::as_f64) else {
                 continue;
             };
+            missing.retain(|name| *name != label);
             if score > 0.0 {
+                let kind = KINDS.iter().find(|k| k.0 == label);
                 found.push(Finding {
-                    kind: kind(&label),
-                    score: Some(score.clamp(0.0, 1.0)),
+                    kind: kind.map_or(Kind::Other, |k| k.1),
+                    score: Some(score.min(1.0)),
                     label,
                     ..Finding::default()
                 });
             }
         }
-        if results.is_empty() {
+        if missing.len() == KINDS.len() && found.is_empty() {
             return damaged();
         }
-        judged(found, whole)
+        // Then it judges all the same, "on a best effort basis".
+        let foreign = find(&value, "languageSupported") == Some(&Value::Bool(false));
+        if foreign && missing.is_empty() {
+            return Answer::Half(found, said("language", &text(&value, "languageCode")));
+        }
+        judged(found, missing.is_empty())
     }
 
     fn ask_picture(&self, picture: &Image<'_>, _: &How) -> Result<Request<Vec<u8>>, Error> {
@@ -122,7 +142,8 @@ impl Provider for Google {
             Ok(value) => value,
             Err(other) => return other,
         };
-        let Some(value) = list(&value, "responses").first() else {
+        // One for each picture asked about.
+        let [value, more @ ..] = list(&value, "responses") else {
             return damaged();
         };
         let error = find(value, "error").map(|e| {
@@ -162,7 +183,7 @@ impl Provider for Google {
             Some((true, said)) => Answer::Unreadable(said),
             Some((false, said)) => Answer::Unknown(said),
             None if count == 0 => damaged(),
-            None => judged(found, count == 5),
+            None => judged(found, count == 5 && more.is_empty()),
         }
     }
 }
@@ -182,21 +203,4 @@ fn right(answer: &Response<Vec<u8>>) -> Result<Value, Answer> {
     } else {
         Answer::Broken(said)
     })
-}
-
-/// The first are harmful, the others only what a text is about.
-fn kind(label: &str) -> Kind {
-    match label {
-        "Sexual" => Kind::Sexual,
-        "Violent" => Kind::Violence,
-        "Derogatory" => Kind::Hate,
-        "Toxic" | "Insult" | "Profanity" => Kind::Abuse,
-        "Death, Harm & Tragedy" => Kind::Shocking,
-        "Firearms & Weapons" => Kind::Weapons,
-        "Illicit Drugs" => Kind::Drugs,
-        "Politics" | "War & Conflict" => Kind::Politics,
-        "Religion & Belief" => Kind::Religion,
-        "Public Safety" | "Health" | "Finance" | "Legal" => Kind::Topic,
-        _ => Kind::Other,
-    }
 }

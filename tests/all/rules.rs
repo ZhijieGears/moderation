@@ -8,13 +8,10 @@ fn nothing_known() {
 
 #[test]
 fn the_strictest_wins() {
-    let words = Words::new(
-        [
-            Word::new("badword", Kind::Abuse, Act::Block),
-            Word::new("odd", Kind::Other, Act::Review),
-        ],
-        [""; 0],
-    )
+    let words = Words::new([
+        Word::new("badword", Kind::Abuse, Act::Block),
+        Word::new("odd", Kind::Other, Act::Review),
+    ])
     .unwrap();
     let text = "odd, badword, badword, example.com";
     let (hits, signs) = (
@@ -156,6 +153,11 @@ mod online {
         assert_eq!(of(&rules, Kind::Sexual, 0.9), Act::Block);
         assert_eq!(of(&rules, Kind::SelfHarm, 1.0), Act::Review);
         assert_eq!(of(&rules, Kind::Topic, 1.0), Act::Pass);
+        // Not a number: the worst is assumed.
+        for nan in [f64::NAN, -f64::NAN] {
+            assert_eq!(of(&rules, Kind::Sexual, nan), Act::Block);
+            assert_eq!(of(&rules, Kind::SelfHarm, nan), Act::Review);
+        }
         rules.score(Kind::Topic, 0.1, 0.2).unwrap();
         assert_eq!(of(&rules, Kind::Topic, 1.0), Act::Block);
         rules.label("x", Act::Pass);

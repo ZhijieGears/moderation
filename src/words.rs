@@ -20,7 +20,7 @@ const MOST_GAP: usize = 3;
 /// A word, or several, to be found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Word {
-    /// The word as you know it: upper and lower case, accents, full width, simplified and traditional Chinese are all the same. 100 letters at most.
+    /// The word as you know it: upper and lower case, accents, full width, simplified and traditional Chinese are all the same. 100 letters and signs at most. Signs count: `c++` is not `c`, and `🍆` is a word, too.
     pub text: String,
     /// What it is about.
     pub kind: Kind,
@@ -50,13 +50,13 @@ impl Word {
 pub struct Words {
     words: Vec<Word>,
     forms: Vec<Form>,
-    /// The letters of all forms, one after the other.
-    cells: Vec<Cell>,
-    /// The forms in the order of `keys`.
-    order: Vec<u32>,
-    /// For each key where its forms stand in `order`.
-    keys: Vec<Range<u32>>,
-    finder: Option<CharwiseDoubleArrayAhoCorasick<u32>>,
+    /// All forms, one after the other.
+    spelling: Vec<Letter>,
+    /// Finds the forms by their letters.
+    letters: Finder,
+    exact: Vec<Exact>,
+    /// Finds those with signs in them.
+    signs: Finder,
 }
 
 impl std::fmt::Debug for Words {
@@ -78,15 +78,35 @@ pub struct Hit<'w> {
     pub act: Act,
 }
 
-/// One way in which a word is looked for.
+/// The letters of a word, looked for past everything that hides them.
 #[derive(Clone)]
 struct Form {
     /// Which word; none if it is one of the harmless ones.
     word: Option<u32>,
-    cells: Range<u32>,
+    /// Where it stands in `spelling`.
+    letters: Range<u32>,
+    /// Whether there are signs in the word: then its letters alone are not the word itself.
+    signs: bool,
 }
 
-/// A letter, with those that follow and are the same.
+/// A word with signs in it, looked for as it is: `c++`, `dr. evil`.
+#[derive(Clone)]
+struct Exact {
+    word: Option<u32>,
+    /// How many letters, signs and blanks it has.
+    size: u32,
+}
+
+/// A letter of a word of the list, with those that follow and are the same.
+#[derive(Clone, Copy)]
+struct Letter {
+    c: char,
+    run: u16,
+    /// Whether something stands before it.
+    apart: bool,
+}
+
+/// A letter of a text, with those that follow and are the same.
 #[derive(Clone, Copy, Debug)]
 struct Cell {
     c: char,
@@ -94,8 +114,9 @@ struct Cell {
     gap: Gap,
     /// The last sign in that gap.
     sign: char,
-    from: u32,
-    to: u32,
+    /// Which glyphs these are.
+    first: u32,
+    last: u32,
 }
 
 /// What stands before a letter.
@@ -106,6 +127,8 @@ enum Gap {
     None,
     /// An apostrophe within a word.
     Apostrophe,
+    /// Signs that nobody writes within a word but to hide it: `ra*scal`.
+    Drawn,
     /// Spaces, signs, pictures.
     Soft,
     /// The end of a line.
@@ -117,10 +140,13 @@ enum Gap {
 }
 
 impl Words {
-    /// Makes the list ready. `harmless` are longer words, or several, in which one of the words does no harm: `Scunthorpe`, `大便利店`.
-    ///
-    /// Keep it: making it takes an eighth of a second for 100,000 words.
-    pub fn new<W, H>(words: W, harmless: H) -> Result<Self, Error>
+    /// Makes the list ready. Keep it: that takes an eighth of a second for 100,000 words.
+    pub fn new(words: impl IntoIterator<Item = Word>) -> Result<Self, Error> {
+        Self::with_harmless(words, [""; 0])
+    }
+
+    /// The same with longer words, or several, in which one of the words does no harm: `Scunthorpe`, `大便利店`, `Ass. Prof.`.
+    pub fn with_harmless<W, H>(words: W, harmless: H) -> Result<Self, Error>
     where
         W: IntoIterator<Item = Word>,
         H: IntoIterator,
@@ -130,160 +156,248 @@ impl Words {
         let mut out = Self {
             words: Vec::new(),
             forms: Vec::new(),
-            cells: Vec::new(),
-            order: Vec::new(),
-            keys: Vec::new(),
-            finder: None,
+            spelling: Vec::new(),
+            letters: Finder::default(),
+            exact: Vec::new(),
+            signs: Finder::default(),
         };
-        let mut keys: Vec<(String, u32)> = Vec::new();
+        let mut keys = [Vec::new(), Vec::new()];
         for (i, word) in words.iter().enumerate() {
-            out.add(&word.text, Some(i as u32), "word", &mut keys)?;
+            out.add(&word.text, Some(i as u32), &mut keys)
+                .ok_or(Error::BadWord(i))?;
         }
         for (i, text) in harmless.into_iter().enumerate() {
             if words.len() + i >= MOST_WORDS {
                 return Err(Error::TooMuch("words"));
             }
-            out.add(text.as_ref(), None, "harmless", &mut keys)?;
+            out.add(text.as_ref(), None, &mut keys)
+                .ok_or(Error::BadHarmless(i))?;
         }
         if words.len() > MOST_WORDS {
             return Err(Error::TooMuch("words"));
         }
         out.words = words;
-        out.index(keys)?;
+        let [letters, signs] = keys;
+        out.letters = Finder::new(letters)?;
+        out.signs = Finder::new(signs)?;
         Ok(out)
     }
 
-    /// Takes up a word: as it is, and with those letters in Latin that look like Latin ones.
-    fn add(
-        &mut self,
-        text: &str,
-        word: Option<u32>,
-        name: &'static str,
-        keys: &mut Vec<(String, u32)>,
-    ) -> Result<(), Error> {
+    /// Takes up a word: as it is, and with those letters in Latin that look like Latin ones. None if it cannot be one.
+    fn add(&mut self, text: &str, word: Option<u32>, keys: &mut [Keys; 2]) -> Option<()> {
         // Even one with an accent on every letter.
         if text.len() > MOST_LETTERS * 16 {
-            return Err(Error::BadField(name));
+            return None;
         }
-        let plain = cells(&fold(text, Twins::Keep)?);
-        let latin = cells(&fold(text, Twins::Latin)?);
-        let letters: usize = plain.iter().map(|c| usize::from(c.run)).sum();
-        if letters == 0 || letters > MOST_LETTERS {
-            return Err(Error::BadField(name));
+        let ways = [Twins::Keep, Twins::Latin].map(|twins| fold(text, twins).map(|g| closed(&g)));
+        let [Ok(plain), Ok(latin)] = ways else {
+            return None;
+        };
+        let size = plain.iter().filter(|g| !g.c.is_whitespace()).count();
+        if !(1..=MOST_LETTERS).contains(&size) {
+            return None;
         }
-        let same = plain.iter().map(|c| c.c).eq(latin.iter().map(|c| c.c));
-        for cells in [Some(plain), (!same).then_some(latin)] {
-            let Some(cells) = cells else { continue };
-            keys.push((
-                cells.iter().map(Cell::key).collect(),
-                self.forms.len() as u32,
-            ));
-            let from = self.cells.len() as u32;
-            self.cells.extend(cells);
-            self.forms.push(Form {
-                word,
-                cells: from..self.cells.len() as u32,
-            });
-        }
-        Ok(())
-    }
-
-    /// Makes the finder: one entry for all forms with the same key.
-    fn index(&mut self, mut keys: Vec<(String, u32)>) -> Result<(), Error> {
-        keys.sort_unstable();
-        let mut each: Vec<(&str, u32)> = Vec::new();
-        for (key, form) in &keys {
-            let here = self.order.len() as u32;
-            self.order.push(*form);
-            match self
-                .keys
-                .last_mut()
-                .filter(|_| each.last().is_some_and(|e| e.0 == key))
-            {
-                Some(range) => range.end = here + 1,
-                None => {
-                    each.push((key, self.keys.len() as u32));
-                    self.keys.push(here..here + 1);
+        let same = plain.iter().map(|g| g.c).eq(latin.iter().map(|g| g.c));
+        let [letters, exact] = keys;
+        for glyphs in [Some(plain), (!same).then_some(latin)]
+            .into_iter()
+            .flatten()
+        {
+            let signs = (glyphs.iter()).any(|g| !letter(g.c) && !g.c.is_whitespace());
+            if signs {
+                let key = glyphs.iter().map(|g| g.c).collect();
+                exact.push((key, self.exact.len() as u32));
+                self.exact.push(Exact {
+                    word,
+                    size: glyphs.len() as u32,
+                });
+                // `c++` and `f***` are not `c` and `f`, but `x-ray` may be written `xray`.
+                let ends = [glyphs.first(), glyphs.last()];
+                let between = ends.iter().flatten().all(|g| letter(g.c));
+                let count = glyphs.iter().filter(|g| letter(g.c)).count();
+                if word.is_none() || !between || count < 3 {
+                    continue;
                 }
             }
+            let cells = cells(&glyphs);
+            let key = cells.iter().map(Cell::key).collect();
+            letters.push((key, self.forms.len() as u32));
+            let from = self.spelling.len() as u32;
+            self.spelling.extend(cells.iter().map(|cell| Letter {
+                c: cell.c,
+                run: cell.run,
+                apart: cell.gap != Gap::None,
+            }));
+            self.forms.push(Form {
+                word,
+                letters: from..self.spelling.len() as u32,
+                signs,
+            });
         }
-        if !each.is_empty() {
-            let finder = CharwiseDoubleArrayAhoCorasick::with_values(each);
-            self.finder = Some(finder.map_err(|_| Error::TooMuch("words"))?);
-        }
-        Ok(())
+        Some(())
     }
 
     /// All words of the list in a text of 1 MiB at most, in the order in which they stand there.
     pub fn find(&self, text: &str) -> Result<Vec<Hit<'_>>, Error> {
-        let cells = cells(&fold(text, Twins::Judge)?);
-        let mut hits = Vec::new();
-        self.scan(&cells, false, &mut hits)?;
-        for spelled in spelled(&cells) {
-            self.scan(&spelled, true, &mut hits)?;
+        let glyphs = fold(text, Twins::Judge)?;
+        let mut found = Found::default();
+        self.signed(&glyphs, &mut found)?;
+        let cells = cells(&glyphs);
+        self.scan(&glyphs, &cells, false, &mut found)?;
+        for changed in spelled(&cells).iter().chain(&doubled(&cells)) {
+            self.scan(&glyphs, changed, true, &mut found)?;
         }
-        hits.sort_by_key(|h| (h.at.start, h.at.end, std::ptr::from_ref(h.word)));
-        hits.dedup_by(|a, b| a.at == b.at && std::ptr::eq(a.word, b.word));
-        Ok(hits)
+        Ok(found.hits())
     }
 
-    /// The text with `with` for every letter of the words found, as long as before.
+    /// The text with `with` for every letter of the words found, as long as before. It looks again, five times at most, as something new may be found where a word is gone; that may still be so if `with` is itself in the list.
     pub fn mask(&self, text: &str, with: char) -> Result<String, Error> {
-        let mut out = String::with_capacity(text.len());
-        let mut done = 0;
-        for hit in self.find(text)? {
-            let from = hit.at.start.max(done);
-            if from >= hit.at.end {
-                continue;
+        let mut out = text.to_owned();
+        for _ in 0..5 {
+            let hits = self.find(&out)?;
+            if hits.is_empty() {
+                break;
             }
-            out.push_str(text.get(done..from).unwrap_or_default());
-            let word = text.get(from..hit.at.end).unwrap_or_default();
-            out.extend(word.chars().map(|_| with));
-            done = hit.at.end;
+            out = masked(&out, &hits, with);
         }
-        out.push_str(text.get(done..).unwrap_or_default());
         Ok(out)
     }
 
-    /// `spelled`: these are letters that stood alone, with gaps between them.
-    fn scan<'w>(
-        &'w self,
-        text: &[Cell],
-        spelled: bool,
-        hits: &mut Vec<Hit<'w>>,
-    ) -> Result<(), Error> {
-        let Some(finder) = &self.finder else {
+    /// Words with signs in them, as they are.
+    fn signed<'w>(&'w self, glyphs: &[Glyph], found: &mut Found<'w>) -> Result<(), Error> {
+        let Some(finder) = &self.signs.finder else {
             return Ok(());
         };
-        let mut found: Vec<Hit<'w>> = Vec::new();
-        let mut harmless: Vec<Range<usize>> = Vec::new();
+        let text = closed(glyphs);
+        // Whether a word may end before this one.
+        let edge = |i: usize| {
+            let before = i.checked_sub(1).and_then(|i| text.get(i));
+            (before.zip(text.get(i))).is_none_or(|(before, after)| !goes_on(before.c, after.c))
+        };
+        let mut stepper = finder.find_overlapping_stepper();
+        for (i, glyph) in text.iter().enumerate() {
+            stepper.consume(glyph.c);
+            for key in stepper.matches() {
+                for number in self.signs.numbers(key.value()) {
+                    let exact = self.exact.get(*number as usize);
+                    let place = exact.and_then(|exact| {
+                        let from = (i + 1).checked_sub(exact.size as usize)?;
+                        Some((exact.word, from, text.get(from)?.at().start..glyph.at().end))
+                    });
+                    let Some((word, from, at)) = place else {
+                        continue;
+                    };
+                    let Some(word) = word.and_then(|word| self.words.get(word as usize)) else {
+                        found.harmless(at);
+                        continue;
+                    };
+                    if !word.whole || (edge(from) && edge(i + 1)) {
+                        found.hit(Hit {
+                            at,
+                            word,
+                            hidden: false,
+                            act: word.act,
+                        })?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `changed`: letters have been put together that did not stand together.
+    fn scan<'w>(
+        &'w self,
+        glyphs: &[Glyph],
+        text: &[Cell],
+        changed: bool,
+        found: &mut Found<'w>,
+    ) -> Result<(), Error> {
+        let Some(finder) = &self.letters.finder else {
+            return Ok(());
+        };
         let mut stepper = finder.find_overlapping_stepper();
         for (i, cell) in text.iter().enumerate() {
             stepper.consume(cell.key());
             for key in stepper.matches() {
-                let forms = self.keys.get(key.value() as usize).cloned();
-                let forms = forms.unwrap_or_default();
-                for form in self.order.get(span(&forms)).unwrap_or_default() {
-                    let Some(form) = self.forms.get(*form as usize) else {
+                for number in self.letters.numbers(key.value()) {
+                    let Some(form) = self.forms.get(*number as usize) else {
                         continue;
                     };
-                    let cells = self.cells.get(span(&form.cells)).unwrap_or_default();
-                    let Some(from) = (i + 1).checked_sub(cells.len()) else {
+                    let letters = self.spelling.get(span(&form.letters));
+                    let letters = letters.unwrap_or_default();
+                    let Some(from) = (i + 1).checked_sub(letters.len()) else {
                         continue;
                     };
                     let there = Place { text, from, to: i };
                     let word = form.word.and_then(|word| self.words.get(word as usize));
                     let Some(word) = word else {
-                        harmless.extend(there.bytes().filter(|_| there.is(cells)));
+                        if there.is(letters, false) {
+                            found.harmless(there.bytes(glyphs, Some(letters)));
+                        }
                         continue;
                     };
-                    if hits.len() + found.len() >= MOST_HITS {
-                        return Err(Error::TooMuch("hits"));
+                    if word.whole && !there.whole(Gap::None) {
+                        continue;
                     }
-                    found.extend(hit(word, cells, &there, spelled));
+                    let (hidden, act) = if !changed && !form.signs && there.is(letters, !word.whole)
+                    {
+                        (false, word.act)
+                    } else {
+                        match word.hidden {
+                            Some(act) if there.hides(letters, word.whole) => (true, act),
+                            _ => continue,
+                        }
+                    };
+                    found.hit(Hit {
+                        at: there.bytes(glyphs, (!hidden).then_some(letters)),
+                        word,
+                        hidden,
+                        act,
+                    })?;
                 }
             }
         }
+        Ok(())
+    }
+}
+
+/// What has been found in a text.
+#[derive(Default)]
+struct Found<'w> {
+    hits: Vec<Hit<'w>>,
+    /// Where something harmless stands.
+    harmless: Vec<Range<usize>>,
+}
+
+impl<'w> Found<'w> {
+    fn hit(&mut self, hit: Hit<'w>) -> Result<(), Error> {
+        if self.hits.len() >= MOST_HITS {
+            return Err(Error::TooMuch("hits"));
+        }
+        self.hits.push(hit);
+        Ok(())
+    }
+
+    /// Only what does not lie within the one before.
+    fn harmless(&mut self, at: Range<usize>) {
+        while self
+            .harmless
+            .pop_if(|h| h.start >= at.start && h.end <= at.end)
+            .is_some()
+        {}
+        let last = self.harmless.last();
+        if last.is_none_or(|h| h.start > at.start || h.end < at.end) {
+            self.harmless.push(at);
+        }
+    }
+
+    /// Those that do harm, each once, in their order.
+    fn hits(self) -> Vec<Hit<'w>> {
+        let Self {
+            mut hits,
+            mut harmless,
+        } = self;
         // Those that begin first; and with each how far it and all before it reach.
         harmless.sort_by_key(|h| h.start);
         let mut far = 0;
@@ -291,33 +405,79 @@ impl Words {
             far = far.max(h.end);
             h.end = far;
         }
-        hits.extend(found.into_iter().filter(|hit| {
+        hits.retain(|hit| {
             let before = harmless.partition_point(|h| h.start <= hit.at.start);
             let last = before.checked_sub(1).and_then(|i| harmless.get(i));
             last.is_none_or(|h| h.end < hit.at.end)
-        }));
-        Ok(())
+        });
+        let word = |h: &Hit<'_>| std::ptr::from_ref(h.word);
+        // What stands openly before the same as hidden.
+        hits.sort_by_key(|h| (h.at.start, h.at.end, word(h), h.hidden));
+        hits.dedup_by(|a, b| a.at == b.at && word(a) == word(b));
+        hits
     }
 }
 
-/// The word, if it stands there.
-fn hit<'w>(word: &'w Word, cells: &[Cell], there: &Place<'_>, spelled: bool) -> Option<Hit<'w>> {
-    if word.whole && !there.whole(Gap::None) {
-        return None;
+fn masked(text: &str, hits: &[Hit<'_>], with: char) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut done = 0;
+    for hit in hits {
+        let from = hit.at.start.max(done);
+        if from >= hit.at.end {
+            continue;
+        }
+        out.push_str(text.get(done..from).unwrap_or_default());
+        let word = text.get(from..hit.at.end).unwrap_or_default();
+        out.extend(word.chars().map(|_| with));
+        done = hit.at.end;
     }
-    let hidden = spelled || !there.is(cells);
-    let act = if hidden {
-        word.hidden.filter(|_| there.hides(cells, word.whole))?
-    } else {
-        word.act
-    };
-    let at = there.bytes()?;
-    Some(Hit {
-        at,
-        word,
-        hidden,
-        act,
-    })
+    out.push_str(text.get(done..).unwrap_or_default());
+    out
+}
+
+/// What is looked for, and its number.
+type Keys = Vec<(String, u32)>;
+
+/// Finds many texts at once.
+#[derive(Clone, Default)]
+struct Finder {
+    /// None if there is nothing to find.
+    finder: Option<CharwiseDoubleArrayAhoCorasick<u32>>,
+    /// The numbers in the order of their texts.
+    order: Vec<u32>,
+    /// For each text where its numbers stand in `order`.
+    texts: Vec<Range<u32>>,
+}
+
+impl Finder {
+    /// One entry for all with the same text.
+    fn new(mut keys: Keys) -> Result<Self, Error> {
+        keys.sort_unstable();
+        let mut out = Self::default();
+        let mut each: Vec<(&str, u32)> = Vec::new();
+        for (text, number) in &keys {
+            let here = out.order.len() as u32;
+            out.order.push(*number);
+            let known = each.last().is_some_and(|e| e.0 == text);
+            match out.texts.last_mut().filter(|_| known) {
+                Some(range) => range.end = here + 1,
+                None => {
+                    each.push((text, out.texts.len() as u32));
+                    out.texts.push(here..here + 1);
+                }
+            }
+        }
+        if !each.is_empty() {
+            let finder = CharwiseDoubleArrayAhoCorasick::with_values(each);
+            out.finder = Some(finder.map_err(|_| Error::TooMuch("words"))?);
+        }
+        Ok(out)
+    }
+
+    fn numbers(&self, text: u32) -> &[u32] {
+        let range = self.texts.get(text as usize).map(span);
+        range.and_then(|r| self.order.get(r)).unwrap_or_default()
+    }
 }
 
 fn span(range: &Range<u32>) -> Range<usize> {
@@ -345,19 +505,46 @@ impl Cell {
             other == key || (self.c == '1' && other == 'l')
         }
     }
+}
 
-    /// Whether this one goes on the word in which that one stands.
-    fn goes_on(&self, before: &Self) -> bool {
-        let letter = |c: &Self| c.c.is_alphabetic() && !wide(c.c);
-        let digit = |c: &Self| c.c.is_ascii_digit();
-        (letter(self) && letter(before)) || (digit(self) && digit(before))
+/// Whether a word goes on from one letter to the next.
+fn goes_on(before: char, after: char) -> bool {
+    let letter = |c: char| c.is_alphabetic() && !wide(c);
+    let digit = |c: char| c.is_ascii_digit();
+    (letter(before) && letter(after)) || (digit(before) && digit(after))
+}
+
+/// The text with one blank for several, and none at its ends.
+fn closed(glyphs: &[Glyph]) -> Vec<Glyph> {
+    let mut out: Vec<Glyph> = Vec::with_capacity(glyphs.len());
+    let mut blank: Option<Glyph> = None;
+    for glyph in glyphs {
+        if glyph.c.is_whitespace() {
+            blank.get_or_insert(Glyph { c: ' ', ..*glyph }).to = glyph.to;
+            continue;
+        }
+        let blank = blank.take().filter(|_| !out.is_empty());
+        out.extend(blank);
+        out.push(*glyph);
     }
+    out
+}
+
+/// Whether honest people write it between two letters: `ras-cal`, `ras.cal`, `(s)`.
+fn honest(c: char) -> bool {
+    matches!(c,
+        '-' | '.' | ',' | '/' | '\\' | '\'' | '`' | '"' | ':' | ';' | '!' | '?' | '&' | '%'
+        | '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | '¡' | '¿' | '«' | '»'
+        | '\u{5BE}' | '\u{5F3}' | '\u{5F4}' | '\u{60C}' | '\u{61B}' | '\u{61F}' | '\u{6D4}'
+        | '\u{2010}'..='\u{2015}' | '\u{2018}'..='\u{201F}' | '\u{2039}' | '\u{203A}'
+        | '\u{2044}' | '\u{2212}' | '\u{3001}'..='\u{3003}' | '\u{3008}'..='\u{301F}')
 }
 
 /// The letters of a text, with what stands between them.
 fn cells(glyphs: &[Glyph]) -> Vec<Cell> {
     let mut out: Vec<Cell> = Vec::with_capacity(glyphs.len());
     let (mut signs, mut line, mut end, mut pause) = (0_usize, false, false, None);
+    let (mut blank, mut drawn) = (false, false);
     for (i, glyph) in glyphs.iter().enumerate() {
         let c = glyph.c;
         let sign = matches!(c, '@' | '$') && {
@@ -371,6 +558,8 @@ fn cells(glyphs: &[Glyph]) -> Vec<Cell> {
         };
         if !sign && !letter(c) {
             signs += 1;
+            blank |= c.is_whitespace();
+            drawn |= !c.is_whitespace() && !honest(c);
             match c {
                 '\n' | '\r' | '\u{2028}' | '\u{2029}' => line = true,
                 '。' | '、' | '…' => end = true,
@@ -395,13 +584,19 @@ fn cells(glyphs: &[Glyph]) -> Vec<Cell> {
             _ if signs > MOST_GAP => Gap::Far,
             _ if end => Gap::End,
             _ if line => Gap::Line,
+            // `14*88` is a sum.
+            _ if last.as_ref().is_some_and(|l| l.c.is_ascii_digit()) && c.is_ascii_digit() => {
+                Gap::Soft
+            }
+            _ if drawn && !blank => Gap::Drawn,
             _ => Gap::Soft,
         };
         (signs, line, end, pause) = (0, false, false, None);
+        (blank, drawn) = (false, false);
         match last {
             Some(last) if gap == Gap::None && last.c == c => {
                 last.run = last.run.saturating_add(1);
-                last.to = glyph.to;
+                last.last = i as u32;
             }
             _ => out.push(Cell {
                 c,
@@ -411,8 +606,8 @@ fn cells(glyphs: &[Glyph]) -> Vec<Cell> {
                     .checked_sub(1)
                     .and_then(|i| glyphs.get(i))
                     .map_or(' ', |g| g.c),
-                from: glyph.from,
-                to: glyph.to,
+                first: i as u32,
+                last: i as u32,
             }),
         }
     }
@@ -444,7 +639,7 @@ fn join(letters: &[Cell], out: &mut Vec<Vec<Cell>>) {
             match word.last_mut().filter(|last| last.c == cell.c) {
                 Some(last) => {
                     last.run = last.run.saturating_add(1);
-                    last.to = cell.to;
+                    last.last = cell.last;
                 }
                 None => word.push(Cell {
                     gap: Gap::None,
@@ -470,6 +665,29 @@ fn join(letters: &[Cell], out: &mut Vec<Vec<Cell>>) {
     }
 }
 
+/// Where a sign stands between two of the same letters, `as*set`, the part of the text around it with these put together.
+fn doubled(cells: &[Cell]) -> Vec<Vec<Cell>> {
+    let twice = |a: &Cell, b: &Cell| b.gap == Gap::Drawn && a.c == b.c;
+    let mut out = Vec::new();
+    for part in cells.chunk_by(|_, b| b.gap <= Gap::Soft) {
+        if !part.array_windows().any(|[a, b]| twice(a, b)) {
+            continue;
+        }
+        let mut whole: Vec<Cell> = Vec::with_capacity(part.len());
+        for cell in part {
+            match whole.last_mut().filter(|last| twice(last, cell)) {
+                Some(last) => {
+                    last.run = last.run.saturating_add(cell.run);
+                    last.last = cell.last;
+                }
+                None => whole.push(*cell),
+            }
+        }
+        out.push(whole);
+    }
+    out
+}
+
 /// A part of a text that may be a word.
 struct Place<'t> {
     text: &'t [Cell],
@@ -482,24 +700,39 @@ impl Place<'_> {
         self.text.get(self.from..=self.to).unwrap_or_default()
     }
 
-    fn bytes(&self) -> Option<Range<usize>> {
-        let (first, last) = (self.text.get(self.from)?, self.text.get(self.to)?);
-        Some(first.from as usize..last.to as usize)
+    /// Where it stands in the text. With `word`, only as many letters as the word has: `坏词` in `坏坏词`.
+    fn bytes(&self, glyphs: &[Glyph], word: Option<&[Letter]>) -> Range<usize> {
+        let place = || {
+            let (from, to) = (self.text.get(self.from)?, self.text.get(self.to)?);
+            let (mut start, mut end) = (from.first, to.last);
+            if let Some((first, last)) = word.and_then(|w| w.first().zip(w.last())) {
+                end = end.min(to.first + u32::from(last.run) - 1);
+                // Of a word of one letter only, `aaa`, the first ones.
+                if self.from < self.to {
+                    start += u32::from(from.run.saturating_sub(first.run));
+                }
+            }
+            let (start, end) = (glyphs.get(start as usize)?, glyphs.get(end as usize)?);
+            Some(start.at().start..end.at().end)
+        };
+        place().unwrap_or_default()
     }
 
-    /// Whether the word stands there openly.
-    fn is(&self, word: &[Cell]) -> bool {
+    /// Whether the word stands there openly. `part`: it may be a part of a longer one.
+    fn is(&self, word: &[Letter], part: bool) -> bool {
+        let last = word.len().saturating_sub(1);
         let mut pairs = self.cells().iter().zip(word).enumerate();
         pairs.all(|(i, (here, there))| {
-            let gap = (here.gap == Gap::None) == (there.gap == Gap::None) && here.gap < Gap::End;
-            here.c == there.c && here.run == there.run && (i == 0 || gap)
+            let gap = (here.gap != Gap::None) == there.apart && here.gap < Gap::End;
+            let more = (i == 0 || i == last) && (part || wide(here.c)) && here.run > there.run;
+            here.c == there.c && (here.run == there.run || more) && (i == 0 || gap)
         })
     }
 
     /// Whether no letter goes on before or after it. `most` is what may stand between without being an end.
     fn whole(&self, most: Gap) -> bool {
         let ends = |before: Option<&Cell>, after: Option<&Cell>| match (before, after) {
-            (Some(before), Some(after)) => after.gap > most || !after.goes_on(before),
+            (Some(before), Some(after)) => after.gap > most || !goes_on(before.c, after.c),
             _ => true,
         };
         let before = self.from.checked_sub(1).and_then(|i| self.text.get(i));
@@ -526,8 +759,8 @@ impl Place<'_> {
     }
 
     /// Whether somebody may have hidden the word there.
-    fn hides(&self, word: &[Cell], whole: bool) -> bool {
-        type Pair<'c> = (&'c Cell, &'c Cell);
+    fn hides(&self, word: &[Letter], whole: bool) -> bool {
+        type Pair<'c> = (&'c Cell, &'c Letter);
         let pairs: Vec<Pair<'_>> = self.cells().iter().zip(word).collect();
         let size = |pairs: &[Pair<'_>]| -> usize { pairs.iter().map(|p| p.0.run as usize).sum() };
         let letters = size(&pairs);
@@ -552,20 +785,23 @@ impl Place<'_> {
         if widest == Gap::Far || parts.iter().any(|part| part.iter().all(stands)) {
             return false;
         }
-        if gaps().all(|p| p.1.gap != Gap::None) {
+        if gaps().all(|p| p.1.apart) {
             return true;
         }
-        // `as set`, `it's`: these are words of their own. `ba d`, `加 V.信` are not.
-        let narrow = parts
-            .iter()
-            .filter(|part| part.iter().all(|p| !wide(p.0.c)));
+        // `as set`, `it's`: these are words of their own. `ba d`, `加 V.信`, `b*ad` are not.
+        let held = |_: &Pair<'_>, b: &Pair<'_>| matches!(b.0.gap, Gap::None | Gap::Drawn);
+        let held: Vec<&[Pair<'_>]> = pairs.chunk_by(held).collect();
+        let narrow = held.iter().filter(|part| part.iter().all(|p| !wide(p.0.c)));
         let alone = narrow.clone().filter(|part| size(part) == 1).count();
-        let own = alone * 2 < narrow.count() || (parts.len() == 2 && widest == Gap::Apostrophe);
+        let own = alone * 2 < narrow.count() || (held.len() == 2 && widest == Gap::Apostrophe);
+        let own = own && held.len() > 1;
         // `很大。便宜`: past the end of a sentence, or with two letters only, every letter must stand alone.
         let many = parts.iter().any(|part| size(part) > 1);
         let doubtful = (widest > Gap::Soft || letters < 3) && (many || !self.alone());
         // `b a d` is dealt with where letters stand alone.
         let elsewhere = !pairs.iter().any(|p| wide(p.0.c)) && !(letters >= 3 && many);
-        !own && !doubtful && !elsewhere && self.whole(Gap::Apostrophe)
+        // `cas*inos`
+        let part = !whole && held.len() == 1;
+        !own && !doubtful && !elsewhere && (part || self.whole(Gap::Apostrophe))
     }
 }

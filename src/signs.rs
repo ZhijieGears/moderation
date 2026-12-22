@@ -20,7 +20,7 @@ pub struct Signs {
     pub spelled: Vec<(String, char)>,
     /// Ends of host names of which you are sure: `com`, `net`, `org`, `info` to begin with. `node.js` and `end.And` look like hosts, too.
     pub tops: Vec<String>,
-    /// How many digits make a long number, 7 to begin with; 5 or more.
+    /// How many digits make a long number, 7 to begin with; 5 or more. Here and with the next two a very large number switches it off.
     pub digits: usize,
     /// How often the same letter must follow itself, 10 to begin with; 3 or more.
     pub same: usize,
@@ -49,7 +49,7 @@ pub struct Sign {
     pub kind: SignKind,
     /// What it says without the ways to hide it: `example.com/a`, `+8613800138000`, or what is repeated. Small letters.
     pub plain: String,
-    /// Whether it can hardly be anything else.
+    /// Whether it can hardly be anything else. A number with a sign for money or `%` at it is not.
     pub sure: bool,
 }
 
@@ -244,10 +244,10 @@ impl Signs {
                 None => {
                     number.gap.push(token.c);
                     let letters = number.gap.iter().filter(|c| letter(**c)).count();
-                    let ends = number
-                        .gap
-                        .iter()
-                        .any(|c| matches!(c, '\n' | '\r' | ':' | ';'));
+                    let has = |fine: fn(char) -> bool| number.gap.iter().any(|c| fine(*c));
+                    // `12345678, $5` are two.
+                    let ends = has(|c| matches!(c, '\n' | '\r' | ':' | ';'))
+                        || (has(money) && has(char::is_whitespace));
                     let foreign = letter(token.c) && !token.c.is_ascii_alphabetic();
                     if letters > 1 || ends || foreign || number.gap.len() > MOST_GAP {
                         out.extend(number.close(tokens, self.digits));
@@ -262,6 +262,9 @@ impl Signs {
         let mut taken = vec![false; glyphs.len()];
         for period in 1..=MOST_PERIOD.min(glyphs.len()) {
             let times = if period == 1 { self.same } else { self.times };
+            let whole = period.saturating_mul(times);
+            // How many must be the same as those before. After the last time a blank or comma may be missing, `no no no`: that is seen below.
+            let least = whole - period * 2 + 1;
             let later = glyphs.get(period..).unwrap_or_default();
             // How many glyphs up to here are the same as those one period before.
             let mut same = 0;
@@ -272,13 +275,17 @@ impl Signs {
                     continue;
                 }
                 let run = i - same..i + period;
-                let enough = same + period >= period * times;
+                let enough = same >= least;
                 same = 0;
                 if !enough {
                     continue;
                 }
                 let unit = glyphs.get(run.start..run.start + period);
                 let unit: String = unit.unwrap_or_default().iter().map(|g| g.c).collect();
+                let missing = whole.saturating_sub(run.len());
+                if unit.chars().rev().take(missing).any(letter) {
+                    continue;
+                }
                 // Lines of `-----` and `. . . .` are only for the eye.
                 let says = |c: char| {
                     letter(c)
@@ -461,7 +468,15 @@ impl Number {
         let mut sign = sign(tokens, from..this.to + 1, SignKind::Number, false)?;
         // Written in two ways, `138零零1③8`, or in circles.
         let hidden = this.odd > 0;
-        sign.sure = this.joined() && (hidden || plus || (this.grouped() && !this.day()));
+        // Perhaps with a blank between.
+        let near = |next: Option<usize>, one_more: Option<usize>| {
+            let c = |i: Option<usize>| i.and_then(|i| tokens.get(i)).map_or(' ', |t| t.c);
+            money(if c(next) == ' ' { c(one_more) } else { c(next) })
+        };
+        let amount = near(this.from.checked_sub(1), this.from.checked_sub(2))
+            || near(Some(this.to + 1), Some(this.to + 2));
+        let number = hidden || plus || (this.grouped() && !this.day());
+        sign.sure = this.joined() && number && !amount;
         sign.plain = if plus {
             format!("+{}", this.digits)
         } else {
@@ -532,6 +547,13 @@ impl Number {
             || (first && last && inner.iter().all(|s| *s == 3))
             || (sizes.len() == 4 && values.iter().all(|v| v.is_some_and(|v| v < 256)))
     }
+}
+
+/// Whether an amount is written with this sign.
+fn money(c: char) -> bool {
+    matches!(c,
+        '$' | '%' | '‰' | '¢'..='¥' | '\u{58F}' | '\u{60B}' | '\u{9F2}' | '\u{9F3}' | '\u{9FB}'
+        | '\u{AF1}' | '\u{BF9}' | '\u{E3F}' | '\u{17DB}' | '\u{20A0}'..='\u{20CF}')
 }
 
 fn date(year: Option<u32>, month: Option<u32>, day: Option<u32>) -> bool {

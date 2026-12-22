@@ -215,6 +215,27 @@ fn repeats() {
         "🌸",
         true,
     );
+    // Nothing follows the last time.
+    for (text, what) in [
+        ("no no no no no", "no"),
+        ("buy now, buy now, buy now, buy now, buy now", "buy now,"),
+        ("line\nline\nline\nline\nline", "line"),
+        ("No! No! No! No! No!", "no!"),
+    ] {
+        one(&signs, text, "repeat", text, what, true);
+        assert_eq!(
+            found(&signs, &text[..text.len() - 1]).len(),
+            usize::from(text.ends_with('!'))
+        );
+    }
+    one(
+        &signs,
+        "no no no no no.",
+        "repeat",
+        "no no no no no",
+        "no",
+        true,
+    );
     for text in [
         "----------------",
         "...............",
@@ -236,6 +257,61 @@ fn several() {
         .map(|s| s.kind)
         .collect();
     assert_eq!(kinds, [SignKind::Link, SignKind::Number, SignKind::Mail]);
+}
+
+/// A very large number switches it off.
+#[test]
+fn never() {
+    for most in [usize::MAX, usize::MAX / 2 + 1, 1 << 60] {
+        let signs = Signs {
+            digits: most,
+            same: most,
+            times: most,
+            ..Signs::default()
+        };
+        for text in [
+            "aa",
+            "ababababababab",
+            "aaaaaaaaaaaaaaaaaaaaaa",
+            "12345678901",
+        ] {
+            assert_eq!(found(&signs, text), [], "{text}");
+        }
+    }
+}
+
+#[test]
+fn amounts() {
+    let signs = Signs::default();
+    for text in [
+        "¥1234567",
+        "$10000000",
+        "US$ 10000000",
+        "10000000 €",
+        "£ 10 000 000",
+        "1234567%",
+        "￥1234567",
+        "₹ 12345678",
+    ] {
+        let numbers = found(&signs, text);
+        assert!(numbers.len() == 1 && !numbers[0].3, "{text}: {numbers:?}");
+    }
+    one(
+        &signs,
+        "call 1234567, $5",
+        "number",
+        "1234567",
+        "1234567",
+        true,
+    );
+    one(
+        &signs,
+        "5$, 12345678901",
+        "number",
+        "12345678901",
+        "12345678901",
+        true,
+    );
 }
 
 #[test]

@@ -1,5 +1,5 @@
 use http::{Request, Response, StatusCode};
-use serde_json::{Map, Value};
+use serde_json::{Value, json};
 
 use crate::error::Error;
 use crate::fit::Fit;
@@ -7,8 +7,8 @@ use crate::hex::{chain, hash, hex};
 use crate::kind::{Act, Kind};
 use crate::online::{Answer, Finding, How, Image, Piece, Provider};
 use crate::wire::{
-    FORM, address, check, damaged, down, find, form, judged, key, list, now, percent, place, plain,
-    post, read, said, text,
+    FORM, address, check, damaged, down, find, form, frames, judged, key, list, now, percent,
+    place, plain, post, read, said, text,
 };
 
 /// How many letters a text may have (字).
@@ -23,10 +23,12 @@ pub struct AliyunKeys {
     pub secret: String,
     /// Where it is judged: `cn-shanghai`, `cn-beijing`, `ap-southeast-1` (Singapore), `us-east-1` and others.
     pub region: String,
-    /// The service for texts: `ugc_moderation_byllm_pro` in China, `ugc_moderation_byllm_cb` elsewhere.
+    /// The service for texts: `ugc_moderation_byllm_pro` in China, `ugc_moderation_byllm_cb` elsewhere, or `ugc_moderation_byllm_pro_cb` in Singapore.
     pub text: String,
     /// The service for pictures: `baselineCheck`, `profilePhotoCheck`, `postImageCheck` and others in China, `baselineCheck_cb` elsewhere.
     pub picture: String,
+    /// How many stills it looks at in a moving picture, spread from its beginning to its end, and in how many parts it cuts a very long one: 1 to 100. Each is paid for. With 1 it sees the first still only.
+    pub frames: u32,
 }
 
 impl Default for AliyunKeys {
@@ -38,6 +40,7 @@ impl Default for AliyunKeys {
             region: "cn-shanghai".to_owned(),
             text: "ugc_moderation_byllm_pro".to_owned(),
             picture: "baselineCheck".to_owned(),
+            frames: 10,
         }
     }
 }
@@ -60,6 +63,7 @@ impl Aliyun {
         plain(&keys.region, "region")?;
         plain(&keys.text, "text")?;
         plain(&keys.picture, "picture")?;
+        frames(keys.frames)?;
         Ok(Self(keys.clone()))
     }
 
@@ -67,7 +71,7 @@ impl Aliyun {
         &self,
         action: &str,
         service: &str,
-        (name, value): (&str, &str),
+        what: &Value,
         how: &How,
     ) -> Result<Request<Vec<u8>>, Error> {
         now(how)?;
@@ -75,7 +79,7 @@ impl Aliyun {
         if !(16..=64).contains(&how.random.len()) || !how.random.bytes().all(fine) {
             return Err(Error::BadField("random"));
         }
-        let what = Value::from(Map::from_iter([(name.to_owned(), Value::from(value))])).to_string();
+        let what = what.to_string();
         let body = form(&[("Service", service), ("ServiceParameters", &what)]);
         let host = format!("green-cip.{}.aliyuncs.com", self.0.region);
         let hash = hash(&body);
@@ -112,8 +116,8 @@ impl Provider for Aliyun {
 
     fn ask_text(&self, piece: &Piece<'_>, how: &How) -> Result<Request<Vec<u8>>, Error> {
         check(piece, LETTERS)?;
-        let what = ("content", piece.text);
-        self.ask("TextModerationPlus", &self.0.text, what, how)
+        let what = json!({"content": piece.text});
+        self.ask("TextModerationPlus", &self.0.text, &what, how)
     }
 
     fn said_text(&self, piece: &Piece<'_>, answer: &Response<Vec<u8>>) -> Answer {
@@ -145,7 +149,13 @@ impl Provider for Aliyun {
             return Err(Error::NotOffered("file"));
         };
         address(at)?;
-        self.ask("ImageModeration", &self.0.picture, ("imageUrl", at), how)
+        let mut what = json!({"imageUrl": at});
+        // Without it the first still counts only. If this were too few for the whole film, it takes larger steps by itself.
+        if let Some(what) = what.as_object_mut().filter(|_| self.0.frames > 1) {
+            what.insert("interval".to_owned(), 1.into());
+            what.insert("maxFrameNum".to_owned(), self.0.frames.into());
+        }
+        self.ask("ImageModeration", &self.0.picture, &what, how)
     }
 
     fn said_picture(&self, answer: &Response<Vec<u8>>) -> Answer {
@@ -189,10 +199,16 @@ fn findings(data: &Value, more: impl Fn(&mut Finding, &Value)) -> Answer {
     let overall = level(data);
     let mut found = Vec::new();
     let mut nothing = false;
+    let results = find(data, "Result").is_some_and(Value::is_array);
+    let mut whole = results;
     for result in list(data, "Result") {
         let label = text(result, "Label");
-        if label.is_empty() || label.starts_with("nonLabel") {
-            nothing |= !label.is_empty();
+        if label.is_empty() {
+            whole = false;
+            continue;
+        }
+        if label.starts_with("nonLabel") {
+            nothing = true;
             continue;
         }
         let mut finding = Finding {
@@ -212,11 +228,10 @@ fn findings(data: &Value, more: impl Fn(&mut Finding, &Value)) -> Answer {
             ..Finding::default()
         });
     }
-    let results = find(data, "Result").is_some_and(Value::is_array);
-    if found.is_empty() && !results {
+    if found.is_empty() && !nothing && (!results || !whole) {
         return damaged();
     }
-    judged(found, results && (overall.is_some() || nothing))
+    judged(found, whole && (overall.is_some() || nothing))
 }
 
 /// Texts and pictures have names of their own; those of pictures may end in `_tii` (a text in it) and `_lib` (your own list).

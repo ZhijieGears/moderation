@@ -151,7 +151,7 @@ impl Source {
 }
 
 impl Rules {
-    /// From which score of a service on a person looks at it, and from which on it is not shown: 0 to 1, more than 1 is never.
+    /// From which score of a service on a person looks at it, and from which on it is not shown: more than 0, up to 1; more than 1 is never.
     pub fn score(&mut self, kind: Kind, review: f64, block: f64) -> Result<(), Error> {
         if !(review > 0.0 && block > 0.0) {
             return Err(Error::BadField("score"));
@@ -214,7 +214,7 @@ impl Rules {
         reasons.retain(|r| r.act > Act::Pass);
         reasons.sort_by(|a, b| {
             // What has no score was not guessed.
-            let score = |r: &Reason| r.score.unwrap_or(1.0);
+            let score = |r: &Reason| r.score.map_or(1.0, number);
             (b.act.cmp(&a.act))
                 .then(score(b).total_cmp(&score(a)))
                 .then(a.from.cmp(&b.from))
@@ -262,6 +262,7 @@ impl Rules {
         }));
         for finding in answer.findings() {
             let by_score = |score: f64| {
+                let score = number(score);
                 let (review, block) = self
                     .scores
                     .get(&finding.kind)
@@ -296,4 +297,9 @@ impl Rules {
             });
         }
     }
+}
+
+/// What is not a number counts as the highest score.
+fn number(score: f64) -> f64 {
+    if score.is_nan() { 1.0 } else { score }
 }

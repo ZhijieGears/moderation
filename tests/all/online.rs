@@ -8,6 +8,25 @@ use serde_json::{Value, json};
 
 const SECRET: &str = "not-a-real-secret";
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nnot a whole picture";
+/// All that Google judges in a text.
+const GOOGLE: [&str; 16] = [
+    "Toxic",
+    "Insult",
+    "Profanity",
+    "Derogatory",
+    "Sexual",
+    "Death, Harm & Tragedy",
+    "Violent",
+    "Firearms & Weapons",
+    "Public Safety",
+    "Health",
+    "Religion & Belief",
+    "Illicit Drugs",
+    "War & Conflict",
+    "Politics",
+    "Finance",
+    "Legal",
+];
 const PLACE: &str = "https://example.com/a.jpg?sign=x";
 
 fn aliyun() -> Aliyun {
@@ -115,6 +134,20 @@ fn asks_aliyun() {
     );
     let asked = aliyun().ask_picture(&Image::At(PLACE), &how()).unwrap();
     assert_eq!(header(&asked, "x-acs-action"), "ImageModeration");
+    // Ten stills of a moving one, from its beginning to its end.
+    let form = String::from_utf8(asked.body().clone()).unwrap();
+    assert!(form.contains("%22interval%22%3A1"), "{form}");
+    assert!(form.contains("%22maxFrameNum%22%3A10"), "{form}");
+    let keys = AliyunKeys {
+        id: "id".to_owned(),
+        secret: SECRET.to_owned(),
+        frames: 1,
+        ..AliyunKeys::default()
+    };
+    let one = Aliyun::new(&keys).unwrap();
+    let asked = one.ask_picture(&Image::At(PLACE), &how()).unwrap();
+    let form = String::from_utf8(asked.body().clone()).unwrap();
+    assert!(!form.contains("interval"), "{form}");
     let file = aliyun().ask_picture(&Image::File(PNG), &how());
     assert_eq!(file.unwrap_err(), Error::NotOffered("file"));
     let short = How {
@@ -187,6 +220,25 @@ fn aliyun_says() {
         short(&answer),
         [(Kind::Other, None, Some(Act::Block), "high")]
     );
+    // Something in it is no label.
+    for result in [
+        r#"[null,{"Label":"nonLabel"}]"#,
+        r#"[{"Label":"nonLabel"},{"Confidence":5}]"#,
+    ] {
+        let half = format!(r#"{{"Code":200,"Data":{{"RiskLevel":"none","Result":{result}}}}}"#);
+        for answer in [
+            aliyun().said_text(&whole, &reply(200, &half)),
+            aliyun().said_picture(&reply(200, &half)),
+        ] {
+            assert!(
+                matches!(&answer, Answer::Half(f, _) if f.is_empty()),
+                "{answer:?}"
+            );
+        }
+    }
+    let none = r#"{"Code":200,"Data":{"RiskLevel":"none","Result":[null,"x"]}}"#;
+    let answer = aliyun().said_picture(&reply(200, none));
+    assert!(matches!(&answer, Answer::Unknown(said) if said.code == "damaged"));
     // No word about how bad it is.
     let half = r#"{"Code":200,"Data":{"Result":[]}}"#;
     assert!(matches!(
@@ -215,6 +267,13 @@ fn asks_tencent() {
     let own = Tencent::new(&keys).unwrap();
     let asked = own.ask_picture(&Image::At(PLACE), &how()).unwrap();
     assert_eq!(asked.uri(), "https://ims.tencentcloudapi.com/");
+    assert_eq!(
+        body(&asked),
+        json!({"BizType": "mine", "FileUrl": PLACE, "Interval": 5, "MaxFrames": 5})
+    );
+    let keys = TencentKeys { frames: 1, ..keys };
+    let one = Tencent::new(&keys).unwrap();
+    let asked = one.ask_picture(&Image::At(PLACE), &how()).unwrap();
     assert_eq!(body(&asked), json!({"BizType": "mine", "FileUrl": PLACE}));
     let asked = tencent().ask_picture(&Image::File(PNG), &how()).unwrap();
     assert!(body(&asked)["FileContent"].is_string());
@@ -274,6 +333,32 @@ fn tencent_says() {
         tencent().said_text(&whole, &reply(200, nothing)),
         Answer::Judged(vec![])
     );
+    // Places without a word, counted in letters; one of them is there twice.
+    let said = json!({"Response": {"Suggestion": "Review", "Label": "Ad", "Score": 60, "DetailResults": [
+        {"Label": "Ad", "Suggestion": "Review", "Score": 60, "Keywords": [],
+         "HitInfos": [{"Type": "Model", "Keyword": "", "Positions": [{"Start": 3, "End": 5}]}],
+         "HitSnippetInfos": [{"Snippet": "一坏词", "Positions": [{"Start": 1, "End": 2}, {"Start": 3, "End": 5}]}]},
+    ]}});
+    let answer = tencent().said_text(&whole, &reply(200, &said.to_string()));
+    assert_eq!(answer.findings()[0].at, [4..7, 10..16]);
+    assert_eq!(answer.findings()[0].words, ["一坏词"]);
+    // Something in it is no result.
+    for list in [
+        r#""x""#,
+        "[null]",
+        r#"[{"Label":"Ad"}]"#,
+        r#"[{"Suggestion":"Pass"}]"#,
+    ] {
+        let said = format!(
+            r#"{{"Response":{{"Suggestion":"Pass","Label":"Normal","DetailResults":{list},"LabelResults":{list}}}}}"#
+        );
+        for answer in [
+            tencent().said_text(&whole, &reply(200, &said)),
+            tencent().said_picture(&reply(200, &said)),
+        ] {
+            assert!(matches!(answer, Answer::Half(..)), "{list}: {answer:?}");
+        }
+    }
     // The whole is worse than its parts.
     let top = r#"{"Response":{"Suggestion":"Block","Label":"Teenager","Score":70,"DetailResults":[{"Label":"Ad","Suggestion":"Pass","Score":5}]}}"#;
     let answer = tencent().said_text(&whole, &reply(200, top));
@@ -357,17 +442,44 @@ fn asks_google() {
 #[test]
 fn google_says() {
     let text = piece("bad");
-    let said = r#"{"moderationCategories":[{"name":"Toxic","confidence":0.75},{"name":"Health","confidence":0.5},{"name":"Finance"},{"name":"New","confidence":0.25}],"languageCode":"en"}"#;
-    let answer = google().said_text(&text, &reply(200, said));
+    let whole = |supported: bool| {
+        let mut said: Vec<Value> = GOOGLE
+            .iter()
+            .map(|name| json!({"name": name, "confidence": 0}))
+            .collect();
+        said[0]["confidence"] = json!(0.75);
+        said[15]["confidence"] = json!(0.5);
+        said.push(json!({"name": "New", "confidence": 0.25}));
+        json!({"moderationCategories": said, "languageCode": "en", "languageSupported": supported})
+    };
+    let answer = google().said_text(&text, &reply(200, &whole(true).to_string()));
     assert!(matches!(answer, Answer::Judged(_)));
     assert_eq!(
         short(&answer),
         [
             (Kind::Abuse, Some(0.75), None, "Toxic"),
-            (Kind::Topic, Some(0.5), None, "Health"),
+            (Kind::Topic, Some(0.5), None, "Legal"),
             (Kind::Other, Some(0.25), None, "New"),
         ]
     );
+    // It guesses only.
+    let answer = google().said_text(&text, &reply(200, &whole(false).to_string()));
+    assert!(matches!(&answer, Answer::Half(f, said) if f.len() == 3 && said.code == "language"));
+    // One category is missing, or its number is.
+    for change in [0, 1, 2] {
+        let mut said = whole(true);
+        let list = said["moderationCategories"].as_array_mut().unwrap();
+        match change {
+            0 => drop(list.remove(3)),
+            1 => drop(list[3].as_object_mut().unwrap().remove("confidence")),
+            _ => list[3] = Value::Null,
+        }
+        let answer = google().said_text(&text, &reply(200, &said.to_string()));
+        assert!(matches!(&answer, Answer::Half(f, said) if f.len() == 3 && said.code == "half"));
+    }
+    let none = r#"{"moderationCategories":[{"name":"Toxic"},null]}"#;
+    let answer = google().said_text(&text, &reply(200, none));
+    assert!(matches!(&answer, Answer::Unknown(said) if said.code == "damaged"));
     let said = r#"{"responses":[{"safeSearchAnnotation":{"adult":"VERY_LIKELY","spoof":"VERY_UNLIKELY","medical":"UNLIKELY","violence":"POSSIBLE","racy":"LIKELY"}}]}"#;
     let answer = google().said_picture(&reply(200, said));
     assert!(matches!(answer, Answer::Judged(_)));
@@ -385,6 +497,9 @@ fn google_says() {
         google().said_picture(&reply(200, half)),
         Answer::Half(..)
     ));
+    let two = r#"{"responses":[{"safeSearchAnnotation":{"adult":"LIKELY","spoof":"LIKELY","medical":"LIKELY","violence":"LIKELY","racy":"LIKELY"}},{}]}"#;
+    let answer = google().said_picture(&reply(200, two));
+    assert!(matches!(&answer, Answer::Half(f, _) if f.len() == 5));
     let bad = r#"{"responses":[{"error":{"code":3,"message":"Bad image data."}}]}"#;
     let said = Said {
         code: "3".to_owned(),
@@ -607,6 +722,23 @@ fn long_texts() {
     assert_eq!(last.from + last.text.len(), long.len());
     assert_eq!(azure.pieces("short").unwrap(), [piece("short")]);
     assert_eq!(azure.pieces(" \n").unwrap(), []);
+    // Of long blanks there is none either, and nothing is lost.
+    for provider in all().iter().take(4) {
+        let most = provider.letters();
+        for blank in [most / 2, most - 1, most, most + 50, most * 2, most * 3] {
+            for (first, last) in [("start", "end"), ("", "end"), ("start", "")] {
+                let text = format!("{first}{}{last}", " ".repeat(blank));
+                let pieces = provider.pieces(&text).unwrap();
+                for piece in &pieces {
+                    provider.ask_text(piece, &how()).unwrap();
+                    assert_eq!(&text[piece.from..piece.from + piece.text.len()], piece.text);
+                }
+                for word in [first, last] {
+                    assert!(pieces.iter().any(|p| p.text.contains(word)), "{word}");
+                }
+            }
+        }
+    }
     assert_eq!(
         azure.pieces(&"a".repeat(1024 * 1024 + 1)).unwrap_err(),
         Error::TooMuch("text")
@@ -698,6 +830,14 @@ fn bad_keys() {
     );
     assert_eq!(ali(|k| k.text.clear()), Some(Error::BadKey("text")));
     assert_eq!(ali(|k| k.picture.clear()), Some(Error::BadKey("picture")));
+    assert_eq!(ali(|k| k.frames = 0), Some(Error::BadKey("frames")));
+    let keys = TencentKeys {
+        id: "id".to_owned(),
+        secret: SECRET.to_owned(),
+        frames: 101,
+        ..TencentKeys::default()
+    };
+    assert_eq!(Tencent::new(&keys).err(), Some(Error::BadKey("frames")));
     for endpoint in [
         "",
         "http://example.com",

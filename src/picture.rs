@@ -10,8 +10,8 @@ use image::codecs::png::PngDecoder;
 use image::codecs::webp::WebPDecoder;
 use image::imageops::{FilterType, resize, thumbnail};
 use image::{
-    AnimationDecoder, DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader, Limits,
-    Rgb, RgbImage, RgbaImage,
+    AnimationDecoder, DynamicImage, Frame, ImageDecoder, ImageError, ImageFormat, ImageReader,
+    Limits, Rgb, RgbImage, RgbaImage,
 };
 
 use crate::error::Error;
@@ -55,12 +55,13 @@ impl Picture {
         }))
     }
 
-    /// `count` stills, 1 to 20, of a moving GIF, PNG or WebP, from its beginning to its end, no side longer than 1024; one if it does not move. All stills together may have 20 times `pixels`: it must read them all.
+    /// `count` stills, 1 to 20, of a moving GIF, PNG or WebP, from its beginning to its end, no side longer than 1024; one if it does not move. The first is what [`Picture::open`] reads, also where a moving PNG has a picture of its own for programs that show no films. All stills together may have 20 times `pixels`: it must read them all.
     pub fn stills(bytes: &[u8], pixels: u32, count: usize) -> Result<Vec<Self>, Error> {
         if !(1..=STILLS).contains(&count) {
             return Err(Error::BadField("count"));
         }
         let input = Cursor::new(bytes);
+        let mut hidden = None;
         let frames = match format(bytes)? {
             ImageFormat::Gif => {
                 let mut decoder = GifDecoder::new(input).map_err(wrong)?;
@@ -72,6 +73,13 @@ impl Picture {
                 let decoder = PngDecoder::with_limits(input, limits(pixels)).map_err(wrong)?;
                 size(&decoder, pixels)?;
                 let moves = decoder.is_apng().map_err(wrong)?;
+                if moves && !begins_film(bytes) {
+                    let decoder = PngDecoder::with_limits(Cursor::new(bytes), limits(pixels));
+                    let picture = decoder
+                        .and_then(DynamicImage::from_decoder)
+                        .map_err(wrong)?;
+                    hidden = Some(Ok(Frame::new(picture.into_rgba8())));
+                }
                 let moving = moves.then(|| decoder.apng().map(AnimationDecoder::into_frames));
                 moving.transpose().map_err(wrong)?
             }
@@ -88,7 +96,7 @@ impl Picture {
         };
         // Nobody knows beforehand how many there are: keep every one, then every second, every fourth.
         let (mut kept, mut step, mut last, mut read) = (Vec::new(), 1, None, 0_u64);
-        for (i, frame) in frames.enumerate() {
+        for (i, frame) in hidden.into_iter().chain(frames).enumerate() {
             let frame = frame.map_err(wrong)?.into_buffer();
             read += u64::from(frame.width()) * u64::from(frame.height());
             if read > u64::from(pixels) * 20 {
@@ -210,6 +218,23 @@ fn format(bytes: &[u8]) -> Result<ImageFormat, Error> {
         }
         _ => Err(Error::BadPicture("format")),
     }
+}
+
+/// Whether the picture of a moving PNG is the first of its film: then a part `fcTL` stands before it.
+fn begins_film(bytes: &[u8]) -> bool {
+    let mut rest = bytes.get(8..).unwrap_or_default();
+    while let Some((head, after)) = rest.split_first_chunk::<8>() {
+        let [a, b, c, d, name @ ..] = *head;
+        match &name {
+            b"fcTL" => return true,
+            b"IDAT" => return false,
+            _ => {}
+        }
+        // Its bytes, and four to check them.
+        let size = u32::from_be_bytes([a, b, c, d]) as usize;
+        rest = after.get(size.saturating_add(4)..).unwrap_or_default();
+    }
+    true
 }
 
 fn limits(pixels: u32) -> Limits {

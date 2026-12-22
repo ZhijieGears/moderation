@@ -55,7 +55,7 @@ assert_eq!("block".parse::<Act>()?, Act::Block); // as `code()` says it, for you
 
 | | | `Word::new` |
 |---|---|---|
-| `text` | a word or several, 100 letters and signs at most. Capitals, accents, full width, letters in circles, invisible signs, one blank or several, simplified and traditional Chinese make no difference. **Signs count**: `f***`, `c++`, `18+`, `dr. evil` and `🍆` stand there openly only as they are | |
+| `text` | a word or several, 100 letters and signs at most. Capitals, accents, full width, letters in circles, invisible signs, one blank or several, the kinds of quotation marks and dashes, simplified and traditional Chinese make no difference. **Signs count**: `f***`, `c++`, `18+`, `dr. evil` and `🍆` stand there openly only as they are | |
 | `kind` | what it is about | |
 | `act` | `Act::Review` or `Act::Block`, where it stands openly | |
 | `hidden` | the same where it can only be found past gaps (`b a d`, `微*信`), repeated letters (`baaad`) or `0` for o, `1` for i or l, `3` for e, `4` and `@` for a, `5` and `$` for s, `7` for t; `None` does not look for that. A word with signs between its letters, `x-ray`, is hidden in `xray`, if it has three letters or more | `Some(Review)` |

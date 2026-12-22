@@ -514,7 +514,7 @@ fn goes_on(before: char, after: char) -> bool {
     (letter(before) && letter(after)) || (digit(before) && digit(after))
 }
 
-/// The text with one blank for several, and none at its ends.
+/// The text with one blank for several, and none at its ends; quotation marks and dashes as on a typewriter, as telephones write others by themselves.
 fn closed(glyphs: &[Glyph]) -> Vec<Glyph> {
     let mut out: Vec<Glyph> = Vec::with_capacity(glyphs.len());
     let mut blank: Option<Glyph> = None;
@@ -525,7 +525,13 @@ fn closed(glyphs: &[Glyph]) -> Vec<Glyph> {
         }
         let blank = blank.take().filter(|_| !out.is_empty());
         out.extend(blank);
-        out.push(*glyph);
+        let c = match glyph.c {
+            '\u{2018}'..='\u{201B}' | '\u{2BC}' | '`' => '\'',
+            '\u{201C}'..='\u{201F}' | '«' | '»' => '"',
+            '\u{2010}'..='\u{2015}' | '\u{2212}' => '-',
+            c => c,
+        };
+        out.push(Glyph { c, ..*glyph });
     }
     out
 }

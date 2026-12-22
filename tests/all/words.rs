@@ -129,6 +129,10 @@ fn words_with_signs() {
         ("oh, hell", "Oh, hell", "Oh, hell"),
         ("don't", "I don't", "don't"),
         ("x-ray", "an x-ray", "x-ray"),
+        ("don't", "I don’t", "don’t"),
+        ("don’t", "I don't", "don't"),
+        ("x-ray", "an x–ray", "x–ray"),
+        ("\"evil\"", "an „Evil“ man", "„Evil“"),
         ("с**а", "эта с**а!", "с**а"),
         ("!?", "what!?", "!?"),
     ] {

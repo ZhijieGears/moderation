@@ -24,7 +24,7 @@ const SIDE: u32 = 65_535;
 /// The longest side of a still that is kept.
 const STILL: u32 = 1024;
 /// How many stills at most.
-const STILLS: usize = 100;
+const STILLS: usize = 20;
 
 /// A picture that has been read: JPEG, PNG, GIF or WebP.
 #[derive(Clone, PartialEq)]
@@ -37,7 +37,7 @@ impl fmt::Debug for Picture {
 }
 
 impl Picture {
-    /// Reads a picture from anybody; of a moving one the first still. `pixels` is how many it may have: 50,000,000 are what good cameras make, and each needs up to 11 bytes of memory while it is read.
+    /// Reads a picture from anybody; of a moving one the first still. `pixels` is how many it may have: 50,000,000 are what good cameras make, and each needs up to 12 bytes of memory while it is read.
     ///
     /// It is turned as its camera says, and what can be seen through is white.
     pub fn open(bytes: &[u8], pixels: u32) -> Result<Self, Error> {
@@ -55,7 +55,7 @@ impl Picture {
         }))
     }
 
-    /// `count` stills, 1 to 100, of a moving GIF, PNG or WebP, from its beginning to its end, no side longer than 1024; one if it does not move. All stills together may have 20 times `pixels`: it must read them all.
+    /// `count` stills, 1 to 20, of a moving GIF, PNG or WebP, from its beginning to its end, no side longer than 1024; one if it does not move. All stills together may have 20 times `pixels`: it must read them all.
     pub fn stills(bytes: &[u8], pixels: u32, count: usize) -> Result<Vec<Self>, Error> {
         if !(1..=STILLS).contains(&count) {
             return Err(Error::BadField("count"));
@@ -384,7 +384,7 @@ fn waves(points: &[f32]) -> Vec<f32> {
     let mut out = Vec::with_capacity(width * WAVES);
     for x in 0..width {
         let column = || points.iter().skip(x).step_by(width);
-        for wave in table.chunks_exact(GRID) {
+        for wave in table.as_chunks::<GRID>().0 {
             let parts = column().zip(wave).map(|(p, w)| f64::from(*p) * w);
             out.push(parts.sum::<f64>() as f32);
         }

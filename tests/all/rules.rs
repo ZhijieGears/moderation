@@ -26,12 +26,8 @@ fn the_strictest_wins() {
         kind: Kind::Crime,
         name: "post 7".to_owned(),
     }];
-    let case = Case {
-        words: &hits,
-        signs: &signs,
-        seen: &seen,
-        ..Case::default()
-    };
+    let mut case = Case::default();
+    (case.words, case.signs, case.seen) = (&hits, &signs, &seen);
     let verdict = Rules::default().decide(&case);
     assert_eq!(verdict.act, Act::Block);
     let short: Vec<_> = verdict
@@ -211,7 +207,7 @@ mod online {
     #[test]
     fn two_pieces_with_the_same() {
         let one = Finding {
-            at: vec![5..9],
+            at: vec![std::ops::Range { start: 5, end: 9 }],
             ..found(Kind::Hate, 0.9, None, "x")
         };
         let two = Finding {

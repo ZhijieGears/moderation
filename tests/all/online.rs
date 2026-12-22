@@ -151,7 +151,7 @@ fn aliyun_says() {
             advice: Some(Act::Block),
             label: "pornographic_adult".to_owned(),
             words: vec!["坏词".to_owned(), "坏".to_owned()],
-            at: vec![36..42],
+            at: vec![std::ops::Range { start: 36, end: 42 }],
         }
     );
     assert_eq!(
@@ -247,7 +247,7 @@ fn tencent_says() {
             advice: Some(Act::Block),
             label: "Porn".to_owned(),
             words: vec!["坏词".to_owned()],
-            at: vec![10..16],
+            at: vec![std::ops::Range { start: 10, end: 16 }],
         }]
     );
     let said = json!({"Response": {
@@ -723,6 +723,16 @@ fn bad_keys() {
         Tencent::new(&TencentKeys::default()).err(),
         Some(Error::BadKey("id"))
     );
+    let mut keys = RekognitionKeys {
+        id: "id".to_owned(),
+        secret: SECRET.to_owned(),
+        token: "a b".to_owned(),
+        region: String::new(),
+    };
+    let error = |keys: &RekognitionKeys| Rekognition::new(keys).err();
+    assert_eq!(error(&keys), Some(Error::BadKey("token")));
+    keys.token.clear();
+    assert_eq!(error(&keys), Some(Error::BadKey("region")));
     assert_eq!(
         Rekognition::new(&RekognitionKeys::default()).err(),
         Some(Error::BadKey("id"))

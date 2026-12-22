@@ -55,6 +55,7 @@ const fn mix(n: u64) -> u64 {
     n ^ (n >> 31)
 }
 
+#[allow(clippy::indexing_slicing, reason = "it runs while compiling")]
 const ORDERS: [u64; 64] = {
     let mut out = [0; 64];
     let mut i = 0;

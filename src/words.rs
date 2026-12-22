@@ -99,7 +99,7 @@ struct Cell {
 }
 
 /// What stands before a letter.
-#[derive(Clone, Copy, Debug, Default, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 enum Gap {
     /// Nothing: it goes on.
     #[default]
@@ -172,7 +172,7 @@ impl Words {
             return Err(Error::BadField(name));
         }
         let same = plain.iter().map(|c| c.c).eq(latin.iter().map(|c| c.c));
-        for cells in [Some(plain), Some(latin).filter(|_| !same)] {
+        for cells in [Some(plain), (!same).then_some(latin)] {
             let Some(cells) = cells else { continue };
             keys.push((
                 cells.iter().map(Cell::key).collect(),
@@ -272,37 +272,15 @@ impl Words {
                         continue;
                     };
                     let there = Place { text, from, to: i };
-                    let Some(at) = there.bytes() else { continue };
-                    let Some(word) = form.word else {
-                        if there.is(cells) {
-                            harmless.push(at);
-                        }
+                    let word = form.word.and_then(|word| self.words.get(word as usize));
+                    let Some(word) = word else {
+                        harmless.extend(there.bytes().filter(|_| there.is(cells)));
                         continue;
-                    };
-                    let Some(word) = self.words.get(word as usize) else {
-                        continue;
-                    };
-                    if word.whole && !there.whole(Gap::None) {
-                        continue;
-                    }
-                    let hidden = spelled || !there.is(cells);
-                    let act = if !hidden {
-                        word.act
-                    } else {
-                        match word.hidden {
-                            Some(act) if there.hides(cells, word.whole) => act,
-                            _ => continue,
-                        }
                     };
                     if hits.len() + found.len() >= MOST_HITS {
                         return Err(Error::TooMuch("hits"));
                     }
-                    found.push(Hit {
-                        at,
-                        word,
-                        hidden,
-                        act,
-                    });
+                    found.extend(hit(word, cells, &there, spelled));
                 }
             }
         }
@@ -320,6 +298,26 @@ impl Words {
         }));
         Ok(())
     }
+}
+
+/// The word, if it stands there.
+fn hit<'w>(word: &'w Word, cells: &[Cell], there: &Place<'_>, spelled: bool) -> Option<Hit<'w>> {
+    if word.whole && !there.whole(Gap::None) {
+        return None;
+    }
+    let hidden = spelled || !there.is(cells);
+    let act = if hidden {
+        word.hidden.filter(|_| there.hides(cells, word.whole))?
+    } else {
+        word.act
+    };
+    let at = there.bytes()?;
+    Some(Hit {
+        at,
+        word,
+        hidden,
+        act,
+    })
 }
 
 fn span(range: &Range<u32>) -> Range<usize> {
@@ -512,9 +510,8 @@ impl Place<'_> {
     /// Whether neither a letter nor a digit stands right before or after it, Chinese and the like left aside.
     fn apart(&self) -> bool {
         let joined = |i: usize| {
-            let pair = i
-                .checked_sub(1)
-                .and_then(|before| self.text.get(before..=i));
+            let before = i.checked_sub(1);
+            let pair = before.and_then(|before| self.text.get(before..=i));
             pair.is_some_and(|pair| {
                 pair.iter().all(|c| !wide(c.c)) && pair.last().is_some_and(|c| c.gap == Gap::None)
             })
@@ -530,54 +527,45 @@ impl Place<'_> {
 
     /// Whether somebody may have hidden the word there.
     fn hides(&self, word: &[Cell], whole: bool) -> bool {
-        let cells = self.cells();
-        let (mut standing, mut broken) = (0, false);
-        // The parts between the gaps: of one letter, of several.
-        let (mut alone, mut long, mut many, mut far) = (0, 0, false, false);
-        let mut part = 0;
-        for (i, (here, there)) in cells.iter().zip(word).enumerate() {
-            if here.c != there.c {
-                if !here.stands_for(there.c) {
-                    return false;
-                }
-                standing += usize::from(here.run);
-            }
-            // `good` is not `god`; `goood` may be.
-            if here.run != there.run && (here.run < 3 || here.run < there.run) {
-                return false;
-            }
-            if i > 0 && here.gap != Gap::None {
-                if here.gap == Gap::Far {
-                    return false;
-                }
-                broken |= there.gap == Gap::None;
-                far |= here.gap > Gap::Soft;
-                part = 0;
-            }
-            part += usize::from(here.run);
-            many |= part > 1;
-            let ends = cells.get(i + 1).is_none_or(|next| next.gap != Gap::None);
-            if ends && !wide(here.c) {
-                *(if part > 1 { &mut long } else { &mut alone }) += 1;
-            }
-        }
+        type Pair<'c> = (&'c Cell, &'c Cell);
+        let pairs: Vec<Pair<'_>> = self.cells().iter().zip(word).collect();
+        let size = |pairs: &[Pair<'_>]| -> usize { pairs.iter().map(|p| p.0.run as usize).sum() };
+        let letters = size(&pairs);
+
+        // Every letter must be the right one or a digit for it. `good` is not `god`; `goood` may be.
+        let right = pairs.iter().all(|(here, there)| {
+            (here.c == there.c || here.stands_for(there.c))
+                && (here.run == there.run || here.run > there.run.max(2))
+        });
         // `a55` and `b4d6` are names for something, `b4dword` is not.
-        let letters: usize = cells.iter().map(|c| usize::from(c.run)).sum();
-        if standing > 0 && (standing * 2 > letters || whole && !self.apart()) {
+        let stands = |(here, there): &Pair<'_>| here.c != there.c;
+        let standing: Vec<Pair<'_>> = pairs.iter().copied().filter(stands).collect();
+        let odd = size(&standing) * 2 <= letters && (!whole || self.apart());
+        if !right || !(standing.is_empty() || odd) {
             return false;
         }
-        if !broken {
+
+        // Now what stands between the gaps. `Level 5` is not `levels`.
+        let parts: Vec<&[Pair<'_>]> = pairs.chunk_by(|_, b| b.0.gap == Gap::None).collect();
+        let gaps = || pairs.iter().skip(1).filter(|p| p.0.gap != Gap::None);
+        let widest = gaps().map(|p| p.0.gap).max().unwrap_or_default();
+        if widest == Gap::Far || parts.iter().any(|part| part.iter().all(stands)) {
+            return false;
+        }
+        if gaps().all(|p| p.1.gap != Gap::None) {
             return true;
         }
-        let some_wide = cells.iter().any(|c| wide(c.c));
-        // `b a d` is dealt with where letters stand alone.
-        let enough = some_wide || (letters >= 3 && many);
+        // `as set`, `it's`: these are words of their own. `ba d`, `加 V.信` are not.
+        let narrow = parts
+            .iter()
+            .filter(|part| part.iter().all(|p| !wide(p.0.c)));
+        let alone = narrow.clone().filter(|part| size(part) == 1).count();
+        let own = alone * 2 < narrow.count() || (parts.len() == 2 && widest == Gap::Apostrophe);
         // `很大。便宜`: past the end of a sentence, or with two letters only, every letter must stand alone.
-        let doubtful = far || letters < 3;
-        // `as set`, `it's hit`: these are words of their own. `ba d`, `加 V.信` are not.
-        enough
-            && alone >= long
-            && (!doubtful || (!many && self.alone()))
-            && self.whole(Gap::Apostrophe)
+        let many = parts.iter().any(|part| size(part) > 1);
+        let doubtful = (widest > Gap::Soft || letters < 3) && (many || !self.alone());
+        // `b a d` is dealt with where letters stand alone.
+        let elsewhere = !pairs.iter().any(|p| wide(p.0.c)) && !(letters >= 3 && many);
+        !own && !doubtful && !elsewhere && self.whole(Gap::Apostrophe)
     }
 }

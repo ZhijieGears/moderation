@@ -103,6 +103,8 @@ fn harmless_texts() {
         "a55 and b4d6",
         "the soldiers died",
         "C L A S S",
+        "ti'ts, I'd",
+        "tit 5, 5 ex",
         "a b a d e",
         "很大。便宜",
         "很大，便宜",
@@ -143,12 +145,12 @@ fn parts_and_exceptions() {
     let words = Words::new([word.clone()], ["badminton", "Bad Ischl"]).unwrap();
     let places = |text: &str| -> Vec<_> {
         let hits = words.find(text).unwrap();
-        hits.iter().map(|h| h.at.clone()).collect()
+        hits.iter().map(|h| (h.at.start, h.at.end)).collect()
     };
-    assert_eq!(places("unbadly"), [2..5]);
+    assert_eq!(places("unbadly"), [(2, 5)]);
     assert_eq!(places("Badminton in Bad Ischl"), []);
     assert_eq!(places("b a d"), []);
-    assert_eq!(places("Badminton is bad"), [13..16]);
+    assert_eq!(places("Badminton is bad"), [(13, 16)]);
     let hits = words.find("bad").unwrap();
     assert_eq!(hits[0].word, &word);
     assert_eq!(hits[0].act, Act::Review);

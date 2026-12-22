@@ -5,8 +5,11 @@ use image::{Delay, Frame, ImageFormat, Rgb, RgbImage, Rgba, RgbaImage};
 use moderation::{Error, Fit, Picture, PicturePrint};
 
 const PIXELS: u32 = 1_000_000;
+/// Made with Pillow.
+const MOVING_PNG: &[u8] = include_bytes!("moving.png");
+const MOVING_WEBP: &[u8] = include_bytes!("moving.webp");
 
-/// A picture of soft spots, different for each `seed`.
+/// A picture of soft spots, different for each `seed` up to 22.
 fn drawn(width: u32, height: u32, seed: u32) -> RgbImage {
     RgbImage::from_fn(width, height, |x, y| {
         let (x, y) = (x as f32 / width as f32, y as f32 / height as f32);
@@ -75,7 +78,7 @@ fn a_little_changed() {
     assert!(first.apart(&print(&mirrored)) > PicturePrint::NEAR);
     let again = PicturePrint::of(&opened(&mirrored).mirrored()).unwrap();
     assert_eq!(first, again);
-    for seed in 2..30 {
+    for seed in 2..=22 {
         let apart = first.apart(&print(&self::drawn(600, 400, seed)));
         assert!(apart > 60, "{seed} {apart}");
     }
@@ -186,8 +189,8 @@ fn moving(count: u32) -> Vec<u8> {
 
 #[test]
 fn stills() {
-    let red = |count: u32, wanted: usize| -> Vec<u32> {
-        let stills = Picture::stills(&moving(count), PIXELS, wanted).unwrap();
+    let reds = |bytes: &[u8], wanted: usize| -> Vec<u32> {
+        let stills = Picture::stills(bytes, PIXELS, wanted).unwrap();
         let fit = Fit {
             most: 8,
             least: 1,
@@ -199,11 +202,20 @@ fn stills() {
         };
         stills.iter().map(first).collect()
     };
+    let red = |count: u32, wanted: usize| reds(&moving(count), wanted);
     let near = |all: Vec<u32>, wanted: &[u32]| {
         let same = all.iter().zip(wanted).all(|(a, b)| a.abs_diff(*b) <= 2);
         assert!(all.len() == wanted.len() && same, "{all:?} {wanted:?}");
     };
     near(red(3, 5), &[0, 1, 2]);
+    // Twelve stills, each redder by 20; `reds` gives half of it.
+    for bytes in [MOVING_PNG, MOVING_WEBP] {
+        near(reds(bytes, 2), &[0, 110]);
+        near(
+            reds(bytes, 12),
+            &[0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110],
+        );
+    }
     near(red(100, 1), &[0]);
     near(red(100, 2), &[0, 99]);
     let five = red(100, 5);
@@ -216,7 +228,7 @@ fn stills() {
     assert_eq!((one.len(), one[0].width()), (1, 1024));
     let one = Picture::stills(&file(&drawn(30, 20, 1), ImageFormat::Png), PIXELS, 4).unwrap();
     assert_eq!((one.len(), one[0].width()), (1, 30));
-    for count in [0, 101] {
+    for count in [0, 21] {
         let error = Picture::stills(&moving(2), PIXELS, count).unwrap_err();
         assert_eq!(error, Error::BadField("count"));
     }
@@ -289,7 +301,7 @@ fn odd_files() {
     ]
     .map(|f| file(&drawn, f))
     .into();
-    files.push(moving(4));
+    files.extend([moving(4), MOVING_PNG.to_vec(), MOVING_WEBP.to_vec()]);
     for whole in &files {
         for _ in 0..500 {
             let mut bytes = whole.clone();

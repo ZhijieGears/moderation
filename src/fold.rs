@@ -338,6 +338,7 @@ const HANS: usize = 0x5200;
 /// The simplified form of every usual Chinese character. Made while compiling.
 static SIMPLE: [u16; HANS] = simple();
 
+#[allow(clippy::indexing_slicing, reason = "it runs while compiling")]
 const fn simple() -> [u16; HANS] {
     /// A traditional character, its simplified form, the next traditional one, and so on: from OpenCC, `TSCharacters.txt`, Apache-2.0.
     const PAIRS: &[u8] = include_bytes!("han.txt");
@@ -356,6 +357,7 @@ const fn simple() -> [u16; HANS] {
 }
 
 /// A character of three bytes in UTF-8, as they all are.
+#[allow(clippy::indexing_slicing, reason = "it runs while compiling")]
 const fn three(bytes: &[u8], i: usize) -> u16 {
     ((bytes[i] as u16 & 15) << 12) | ((bytes[i + 1] as u16 & 63) << 6) | (bytes[i + 2] as u16 & 63)
 }

@@ -457,20 +457,36 @@ impl Number {
         }
         let before = this.from.checked_sub(1).and_then(|i| tokens.get(i));
         let plus = before.is_some_and(|t| t.c == '+');
-        let groups = this.groups.len();
-        let letters = this.groups.iter().any(|g| g.1.iter().any(|c| letter(*c)));
-        let split = groups > 1 && !(groups <= 5 && (9..=15).contains(&count));
-        // Written in two ways, `138零零1③8`, or in circles.
-        let hidden = this.odd > 0;
         let from = this.from - usize::from(plus);
         let mut sign = sign(tokens, from..this.to + 1, SignKind::Number, false)?;
-        sign.sure = hidden || plus || !(letters || split || this.day());
+        // Written in two ways, `138零零1③8`, or in circles.
+        let hidden = this.odd > 0;
+        sign.sure = this.joined() && (hidden || plus || (this.grouped() && !this.day()));
         sign.plain = if plus {
             format!("+{}", this.digits)
         } else {
             this.digits
         };
         Some(sign)
+    }
+
+    /// Whether what stands between the groups is what one writes within a number, and not `2.5, 13.75`.
+    fn joined(&self) -> bool {
+        let gaps: BTreeSet<&[char]> = (self.groups.iter().skip(1)).map(|g| &*g.1).collect();
+        let fine = |c: &char| {
+            matches!(
+                c,
+                ' ' | '-' | '.' | '/' | '(' | ')' | '\u{2010}'..='\u{2015}'
+            )
+        };
+        gaps.len() <= 2 && gaps.iter().all(|gap| gap.iter().all(fine))
+    }
+
+    /// Whether it is in one piece, or in groups as those of a telephone number.
+    fn grouped(&self) -> bool {
+        let groups = self.groups.len();
+        let small = self.groups.iter().skip(1).any(|g| g.0 < 2);
+        groups == 1 || (groups <= 5 && !small && (9..=15).contains(&self.digits.len()))
     }
 
     /// Whether eight digits without a gap may be a day.

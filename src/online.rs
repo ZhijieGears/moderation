@@ -36,7 +36,7 @@ pub trait Provider {
     /// What it says about it.
     fn said_picture(&self, answer: &Response<Vec<u8>>) -> Answer;
 
-    /// The text in pieces that the service takes, with some letters in common: ask about every one. None if there is nothing in the text that can be read.
+    /// The text in pieces that the service takes, with some letters in common: ask about every one. No piece at all of a text of blank space.
     fn pieces<'t>(&self, text: &'t str) -> Result<Vec<Piece<'t>>, Error> {
         match self.letters() {
             0 => Err(Error::NotOffered("text")),

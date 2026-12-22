@@ -60,7 +60,9 @@ assert_eq!(words.mask("A badword.", '*')?, "A *******."); // or show it like thi
 | `hidden` | the same where it can only be found past gaps (`b a d`, `微*信`), repeated letters (`baaad`) or digits for letters (`b4d`); `None` does not look for that | `Some(Review)` |
 | `whole` | only as a whole word: `ass` is not in `class`. Chinese, Japanese, Korean, Thai put no spaces between words, there it says nothing: give longer words in which it is harmless as the second list of `Words::new` | `true` |
 
-`Hit { at, word, hidden, act }`: `at` is the range of bytes in the text you gave, `act` is the word's `act` or `hidden`. What is **not** taken for a hidden word, because honest people write it: words of their own that make one together (`as set`), a sentence that ends where the next begins (`很大。便宜`), doubled letters (`good` for `god`), names of things (`a55`, `b4d6`), and letters more than three signs apart. Letters of another script that look like Latin ones count as Latin where they are not at home: in a Latin word, or in a text without other Russian (Greek, Armenian, Cherokee) letters.
+`Hit { at, word, hidden, act }`: `at` is the range of bytes in the text you gave, `act` is the word's `act` or `hidden`. What is **not** taken for a hidden word, because honest people write it: words of their own that make one together (`as set`, `it's`), a sentence that ends where the next begins (`很大。便宜`), doubled letters (`good` for `god`), names of things (`a55`, `b4d6`), and letters more than three signs apart. Letters of another script that look like Latin ones count as Latin where they are not at home: in a Latin word, or in a text without other Russian (Greek, Armenian, Cherokee) letters.
+
+How often it is wrong: with the 873 most frequent words of a technical English text of 370,000 letters as the list, 28,917 stood there openly, and 18 times it saw one hidden where there was none; with the 3000 most frequent strings of a Chinese text of the same length 79,963 and 158 times, mostly past quotation marks.
 
 `Signs { spelled, tops, digits, same, times }`:
 
@@ -71,7 +73,7 @@ assert_eq!(words.mask("A badword.", '*')?, "A *******."); // or show it like thi
 | `digits` | from how many digits on a number is long; 5 or more | 7 |
 | `same`, `times` | how often one letter, or several, must be repeated; 3 or more | 10, 5 |
 
-`Sign { at, kind, plain, sure }`: `SignKind` is `Link`, `Mail`, `Number` or `Repeat`; `plain` is what it says without the disguise; not `sure` are hosts with another last part, numbers in odd groups or with letters between, and eight digits that may be a day. Days, sums like `1,234,567.89` and addresses of computers are left out. Addresses without `https://` are found in Latin letters only.
+`Sign { at, kind, plain, sure }`: `SignKind` is `Link`, `Mail`, `Number` or `Repeat`; `plain` is what it says without the disguise; not `sure` are hosts with another last part, numbers in odd groups (`2.5, 13.75, 8`) or with letters between, and eight digits that may be a day. Days, sums like `1,234,567.89` and addresses of computers are left out. Addresses without `https://` are found in Latin letters only.
 
 A text may have 1 MiB; **limit it yourself to what a comment may have**. On a laptop 100,000 letters took 4 milliseconds for a list of 100,000 words and 9 for the signs, a comment of 120 letters 3 and 6 microseconds. Making such a list ready took an eighth of a second and 50 MB. Of more than a million hits there is an error, `TooMuch("hits")`.
 
@@ -106,7 +108,7 @@ With the feature `pictures`:
 ```rust
 # #[cfg(feature = "pictures")] {
 use moderation::{Error, Fit, Picture, PicturePrint};
-# let upload = { let mut out = std::io::Cursor::new(Vec::new()); image::RgbImage::from_fn(400, 300, |x, y| image::Rgb([(x / 40 * 20 + y / 30 * 5) as u8; 3])).write_to(&mut out, image::ImageFormat::Png).unwrap(); out.into_inner() };
+# let upload = { let mut out = std::io::Cursor::new(Vec::new()); image::RgbImage::from_fn(400, 300, |x, y| image::Rgb([((x / 50 * 90) ^ (y / 50 * 60)) as u8; 3])).write_to(&mut out, image::ImageFormat::Png).unwrap(); out.into_inner() };
 
 let picture = match Picture::open(&upload, 50_000_000) { // so many pixels at most
     Ok(picture) => picture,
@@ -122,8 +124,8 @@ assert!(small.starts_with(&[0xFF, 0xD8]));
 # Ok::<(), moderation::Error>(())
 ```
 
-- `Picture::open(bytes, pixels)` reads JPEG, PNG, GIF and WebP of 64 MiB at most, turned as the camera says, transparent parts white; of a moving one the first still. **HEIC and AVIF are `BadPicture("format")`**: let the browser or a media library make a JPEG of them. A picture needs up to 11 bytes of memory for each pixel while it is read: open few at a time, and not where a request waits for it (12 million pixels: 25 milliseconds to read, 25 for the fingerprint, 160 for `jpeg`).
-- `Picture::stills(bytes, pixels, count)`: 1 to 100 stills of a moving GIF, PNG or WebP, evenly from the first to the last, 1024 pixels at most. **A harmless first still is an old trick**: have several judged.
+- `Picture::open(bytes, pixels)` reads JPEG, PNG, GIF and WebP of 64 MiB at most, turned as the camera says, transparent parts white; of a moving one the first still. **HEIC and AVIF are `BadPicture("format")`**: let the browser or a media library make a JPEG of them. A picture needs up to 12 bytes of memory for each pixel while it is read: open few at a time, and not where a request waits for it (12 million pixels: 25 to 60 milliseconds to read, 25 for the fingerprint, 140 for `jpeg`).
+- `Picture::stills(bytes, pixels, count)`: 1 to 20 stills of a moving GIF, PNG or WebP, evenly from the first to the last, 1024 pixels at most. **A harmless first still is an old trick**: have several judged.
 - `width()`, `height()`, `mirrored()`, and `jpeg(&Fit { most, least, bytes })`: no longer side than `most` and no shorter one than `least` pixels, no more than `bytes`; made smaller, larger, or filled up with grey. A very long picture becomes very small this way: cut it up first.
 - `PicturePrint([u8; 32])` is [PDQ](https://github.com/facebook/ThreatExchange/tree/main/pdq) by Meta, 64 hexadecimal digits as text (`to_string()`, `parse()`), so that lists of others can be used. `apart` is 0 to 256. `NEAR` is 31, as Meta advises: the same picture, surely. Up to 60 it is worth a look by a person. Tried with 300 drawn scenes, of which 19 gave no print, and with 11 photos, 2 without a print, of which it found a little fewer; no two different ones were within 87. Our prints of the pictures Meta tests with are 2 to 8 bits away from theirs, as pictures are made smaller in another way.
 
@@ -163,7 +165,7 @@ assert_eq!(verdict.act, Act::Block);
 # Ok::<(), moderation::Error>(())
 ```
 
-`Provider` has `name()`, `ask_text(&piece, &how)` and `said_text(&piece, &reply)`, `ask_picture(&Image, &how)` and `said_picture(&reply)`, `letters()` (how many at once), `fit()` (which pictures), and `pieces(text)`, which cuts a long text at the ends of sentences, with 100 letters in common, `Piece { text, from }`. `Box<dyn Provider>` works. `Image::File(bytes)` or `Image::At(address)`; `How { now, random }`, where `random` is 16 to 64 letters and digits, new for each request.
+`Provider` has `name()`, `ask_text(&piece, &how)` and `said_text(&piece, &reply)`, `ask_picture(&Image, &how)` and `said_picture(&reply)`, `letters()` (how many at once), `fit()` (which pictures), and `pieces(text)`, which cuts a long text at the ends of sentences, with 100 letters in common, `Piece { text, from }`; of blank space it makes no piece. `Box<dyn Provider>` works. `Image::File(bytes)` or `Image::At(address)`; `How { now, random }`, where `random` is 16 to 64 letters and digits, new for each request.
 
 | | keys | texts | pictures | needs |
 |---|---|---|---|---|
@@ -172,6 +174,8 @@ assert_eq!(verdict.act, Act::Block);
 | `Azure` | `AzureKeys { key, endpoint }` | 10,000 letters | JPEG, PNG, GIF, WebP file | |
 | `Google` | `GoogleKeys { key }` | 10,000 letters | file | |
 | `Rekognition` | `RekognitionKeys { id, secret, token, region }`; `token` only with keys for some hours | none | JPEG or PNG file | `now` |
+
+`AliyunKeys::default()` has the region `cn-shanghai` with `ugc_moderation_byllm_pro` (what users write) and `baselineCheck`; outside China their names end in `_cb`. `TencentKeys::default()` has `ap-guangzhou`. Give each user of a key the right to do this and nothing else.
 
 What a service cannot do is `NotOffered`. A picture from `jpeg(&fit)` is taken by all but Alibaba Cloud, which must be able to fetch it: give it an address that holds for some minutes only.
 
@@ -185,7 +189,7 @@ What a service cannot do is `NotOffered`. A picture from `jpeg(&fit)` is taken b
 | `Broken(said)` | your keys, account or settings: call somebody |
 | `Unknown(said)` | trouble, or too many requests: ask again later. Also `Answer::none()`, and answers that are not what the documents say |
 
-`Finding { kind, score, advice, label, words, at }`: `score` is 0 to 1, `advice` what the service itself would do (Alibaba Cloud and Tencent Cloud, by the settings in their console), `label` its own name for it, always kept; `words` and `at` which words and where, if it says so. `findings()` gives those of any answer. **The scores of two services are not the same thing**: with Azure it is how bad it is (level 6 of 7 is 0.86), with the others how sure they are. Google's five steps are 0, 0.25, 0.5, 0.75 and 1.
+`Finding { kind, score, advice, label, words, at }`: `score` is 0 to 1, `advice` what the service itself would do (Alibaba Cloud and Tencent Cloud, by the settings in their console), `label` its own name for it, always kept; `words` and `at` which words and where, if it says so. `findings()` gives those of any answer. **The scores of two services are not the same thing**: with Azure it is how bad it is (level 6 of 7 is 0.86), with the others how sure they are. Google's five steps for pictures are 0, 0.25, 0.5, 0.75 and 1.
 
 `Said { code, text }` is what the service said, for your log; `damaged`, `too_large`, `half`, `no_answer` and the status of an answer without a code are ours.
 
@@ -196,7 +200,8 @@ What a service cannot do is `NotOffered`. A picture from `jpeg(&fit)` is taken b
 `Rules::decide(&Case { words, signs, seen, answers })` gives `Verdict { act, reasons }`. The strictest wins: `Act::Pass` < `Review` < `Block`, with `code()` and `parse()`. `Reason { act, kind, from, what, score, at }`, where `Source` is `Seen`, `Words`, `Service`, `Signs` or `Trouble` (with `code()`); the same reason twice is one with two places.
 
 ```rust
-# use moderation::{Act, Case, Kind, Rules, Seen};
+use moderation::{Act, Case, Kind, Rules, Seen};
+
 let mut rules = Rules::default();
 rules.score(Kind::Gambling, 0.6, 2.0)?; // a person looks from 0.6 on; more than 1 is never: it is not refused at once
 rules.label("Terror/Knife", Act::Pass); // we sell kitchen knives
@@ -251,6 +256,6 @@ This crate keeps nothing. What belongs around it:
 | `TooMuch(what)` | `too_much` | `text` (1 MiB, or more letters than the service takes), `picture`, `words` (1,000,000, the harmless ones included), `hits`, `tops` (5000), `spelled` (200) |
 | `NotOffered(what)` | `not_offered` | the service cannot do that |
 
-`Error` is `Copy` and a `std::error::Error`. The services do not show their keys with `{:?}`, and `AzureKeys` and the like cannot be printed at all. Everything else is `Clone` and `Debug`.
+`Error` is `Copy` and a `std::error::Error`. The services and their requests do not show keys with `{:?}`, and `AzureKeys` and the like cannot be printed at all. Everything else is `Clone` and `Debug`.
 
 Apache-2.0. The table of simplified and traditional Chinese characters is from [OpenCC](https://github.com/BYVoid/OpenCC), Apache-2.0.
